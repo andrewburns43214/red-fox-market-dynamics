@@ -356,6 +356,81 @@ def test_ncaaf_mature_partial_whipsaw_can_qualify_without_opening_the_faucet():
         assert not is_favorite(rejected)
 
 
+def cfb_whipsaw_juice_capture(at, *, price=-112, short_hold=True, money=45, market_risk="",
+                               ml_direction="TOWARD", handicap=2.5, proof=True):
+    picked = side(f"Away +{handicap:g}", f"+{handicap:g} ({price})", open_line="+3.5 (-115)",
+                  bets=38, money=money, path="Whipsaw", line_move=3.5-handicap,
+                  material_direction_changes=2, whipsaw_confirmation=not short_hold,
+                  whipsaw_confirmation_minutes=0 if short_hold else 75,
+                  source_latest_at=at, context="K3" + market_risk)
+    picked["key_numbers_crossed"] = "3"
+    if proof:
+        picked["cfb_whipsaw_retention_minutes"] = 75
+    other = side(f"Home -{handicap:g}", f"-{handicap:g} (-108)", bets=62, money=100-money,
+                 reaction="Watch", kpi=False, source_latest_at=at)
+    spread = market("ncaaf", "SPREAD", [picked, other], supported_side=picked["flagged_side"], game_id="cfb-juice")
+    ml = ncaaf_moneyline(game_id="cfb-juice", direction=ml_direction)
+    for quote in (spread, ml):
+        quote["kickoff_iso"] = "2026-11-28T21:15:00Z"
+        quote["state_as_of_utc"] = at
+        sides = json.loads(quote["market_sides"])
+        for value in sides:
+            value["source_latest_at"] = at
+        quote["market_sides"] = json.dumps(sides)
+    return apply_red_fox_favorites(pd.DataFrame([spread, ml]), as_of=at, nov24_goalies={})
+
+
+def test_cfb_whipsaw_retention_clock_keeps_favorable_juice_and_resets_on_adverse_juice_or_new_line():
+    from anomaly_board import _build_history_points, _whipsaw_confirmation, HOLD_MOVE_BY_MARKET
+
+    quotes = [(0, "Away +3.5 @ -115"), (5, "Away +2.5 @ -105"), (45, "Away +2.5 @ -112"),
+              (55, "Away +2.5 @ -105"), (65, "Away +2 @ -112")]
+    start = pd.Timestamp("2026-11-28T18:00:00Z")
+    rows = pd.DataFrame([dict(timestamp=start + pd.Timedelta(minutes=minute), current_line=quote)
+                         for minute, quote in quotes])
+    points = _build_history_points(rows, "SPREAD")
+    hold = HOLD_MOVE_BY_MARKET["SPREAD"]
+    side = {"side": "Away +2.5"}
+    assert _whipsaw_confirmation(points[:3], "SPREAD", side, hold) == (False, 0.0)
+    assert _whipsaw_confirmation(points[:3], "SPREAD", side, hold, ignore_favorable_juice=True) == (True, 40.0)
+    for index in (4, 5):
+        assert _whipsaw_confirmation(points[:index], "SPREAD", side, hold, ignore_favorable_juice=True) == (False, 0.0)
+
+
+def test_cfb_favorable_juice_hold_is_reserved_for_a_confirmed_favorite(tmp_path):
+    at = "2026-11-28T18:10:00Z"
+    raw = cfb_whipsaw_juice_capture(at)
+    assert not is_favorite(raw)
+    assert not is_favorite(update_favorite_tracking(raw, tmp_path / "unconfirmed", as_of=at))
+    for at in ("2026-11-28T17:50:00Z", "2026-11-28T18:00:00Z"):
+        confirmed = update_favorite_tracking(cfb_whipsaw_juice_capture(at, price=-105, short_hold=False),
+                                              tmp_path, as_of=at)
+    assert is_favorite(confirmed)
+    for at in ("2026-11-28T18:10:00Z", "2026-11-28T18:20:00Z", "2026-11-28T18:30:00Z"):
+        held = update_favorite_tracking(cfb_whipsaw_juice_capture(at), tmp_path, as_of=at)
+        assert is_favorite(held)
+        assert "retained after favorable juice" in held.iloc[0].favorite_reason
+    proof = pd.read_csv(tmp_path/"red_fox_favorite_tracking.csv", dtype=str, keep_default_na=False)
+    assert proof.first_qualified_line.unique().tolist() == ["+2.5 (-105)"]
+    assert proof.current_line.iloc[-1] == "+2.5 (-112)"
+    assert proof.entry_observed_at.nunique() == 1
+    # Favorable juice must not save a later, independently disqualifying split.
+    for at in ("2026-11-28T18:40:00Z", "2026-11-28T18:50:00Z"):
+        held = update_favorite_tracking(cfb_whipsaw_juice_capture(at, money=62), tmp_path, as_of=at)
+    assert not is_favorite(held)
+
+
+@pytest.mark.parametrize("failure", [dict(price=-101), dict(proof=False), dict(ml_direction="AGAINST"), dict(market_risk=" | Feed Risk")])
+def test_cfb_favorable_juice_hold_preserves_removal_protections(tmp_path, failure):
+    for at in ("2026-11-28T17:50:00Z", "2026-11-28T18:00:00Z"):
+        confirmed = update_favorite_tracking(cfb_whipsaw_juice_capture(at, price=-105, short_hold=False),
+                                              tmp_path, as_of=at)
+    assert is_favorite(confirmed)
+    for at in ("2026-11-28T18:10:00Z", "2026-11-28T18:20:00Z"):
+        held = update_favorite_tracking(cfb_whipsaw_juice_capture(at, **failure), tmp_path, as_of=at)
+    assert not is_favorite(held)
+
+
 def test_owner_override_publishes_only_san_jose_state_spread(tmp_path: Path):
     candidate = side(
         "San Jose State +2.5", "+2.5 (-102)", open_line="+3 (-115)",

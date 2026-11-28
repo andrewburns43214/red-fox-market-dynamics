@@ -286,7 +286,7 @@ def select_market_leaders(board_df):
         "reaction", "recorded_reaction", "path", "context_chips", "anomaly_chips", "data_badge",
         "broader_market_comparison", "line_dir_changes", "return_toward_open",
         "material_direction_changes", "whipsaw_retention_ratio", "whipsaw_confirmation_ready",
-        "whipsaw_confirmation_minutes", "max_excursion", "move_abs", "path_min", "path_max",
+        "whipsaw_confirmation_minutes", "cfb_whipsaw_retention_minutes", "max_excursion", "move_abs", "path_min", "path_max",
         "observed_path", "line_move_abs", "price_move_pct", "observation_count", "key_numbers_crossed",
         "source_latest_at",
         "active_worsening_reversal",
@@ -816,6 +816,11 @@ def _evaluate_side(latest_row, history_rows, pair_df, l2_df, as_of):
     whipsaw_confirmation_ready, whipsaw_confirmation_minutes = _whipsaw_confirmation(
         points, market, latest_row, line_hold_threshold,
     )
+    cfb_whipsaw_retention_minutes = None
+    if whipsaw and sport in {"ncaaf", "cfb"} and market == "SPREAD":
+        _, cfb_whipsaw_retention_minutes = _whipsaw_confirmation(
+            points, market, latest_row, line_hold_threshold, ignore_favorable_juice=True,
+        )
     last_line_response, last_price_response = _signed_side_response(points[-2:], market, latest_row)
     active_worsening_reversal = whipsaw and (
         last_price_response < -HOLD_PRICE_MOVE_PCT
@@ -1042,6 +1047,7 @@ def _evaluate_side(latest_row, history_rows, pair_df, l2_df, as_of):
         "whipsaw_retention_ratio": round(whipsaw_retention_ratio, 4),
         "whipsaw_confirmation_ready": whipsaw_confirmation_ready,
         "whipsaw_confirmation_minutes": round(whipsaw_confirmation_minutes, 3),
+        "cfb_whipsaw_retention_minutes": cfb_whipsaw_retention_minutes,
         "key_number_pinned": key_number_pinned,
         "movement_unit": "implied probability points" if market == "MONEYLINE" else "line points",
         "line_dir_changes": dir_changes,
@@ -1287,7 +1293,7 @@ def _count_material_direction_changes(points, market, threshold):
     )
 
 
-def _whipsaw_confirmation(points, market, latest_row, line_hold_threshold):
+def _whipsaw_confirmation(points, market, latest_row, line_hold_threshold, *, ignore_favorable_juice=False):
     """Require ten durable minutes after the latest material price change.
 
     Measuring only the interval between the two newest scrapes makes the flag
@@ -1307,6 +1313,14 @@ def _whipsaw_confirmation(points, market, latest_row, line_hold_threshold):
             else abs(line_response) > line_hold_threshold
             or (abs(line_response) <= 1e-9 and abs(price_response) > HOLD_PRICE_MOVE_PCT)
         )
+        if ignore_favorable_juice:
+            # A separate clock for confirmed CFB spread retention. Any new
+            # handicap or unverifiable attached price breaks this evidence.
+            material_change = (
+                abs(line_response) > 1e-9
+                or any(point.get("odds") is None or abs(point["odds"]) < 100 for point in (left, right))
+                or price_response < -HOLD_PRICE_MOVE_PCT
+            )
         if material_change:
             stable_since = right["timestamp"]
     minutes = (points[-1]["timestamp"] - stable_since).total_seconds() / 60.0

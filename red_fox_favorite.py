@@ -980,6 +980,7 @@ def _apply_visibility_lock(
         if additions:
             result = pd.concat([result, pd.DataFrame(additions)], ignore_index=True, sort=False)
 
+    cfb_games = dict(tuple(result.loc[result["sport"].isin({"ncaaf", "cfb"})].groupby(["sport", "game_id"], sort=False)))
     for index, row in result.iterrows():
         kickoff = pd.to_datetime(row.get("kickoff_iso", ""), errors="coerce", utc=True)
         if pd.isna(kickoff):
@@ -1060,6 +1061,24 @@ def _apply_visibility_lock(
             if not _review_already_recorded(reviews, key, "late_invalidated"):
                 review_records.append(_review_record(row, at, "late_invalidated", "removal", stale_reason, evidence_identity=source))
             continue
+
+        if active and not raw_favorite and 0 < minutes and key not in translation_roles and identity[2] == "SPREAD":
+            game = cfb_games.get(key[:2])
+            if game is not None:
+                retained = _retain_cfb_favorable_juice(row, source, game, now)
+                if retained:
+                    _restore_favorite(result, index, source)
+                    result.at[index, "_visibility_restored"] = "false"
+                    result.at[index, "_ncaaf_decision_reason"] = retained["ncaaf_gate"]["reason"]
+                    result.at[index, "_ncaaf_market_move_status"] = retained["ncaaf_gate"]["market_move_status"]
+                    result.at[index, "_ncaaf_move_gate_passed"] = "true"
+                    result.at[index, "favorite_reason"] = retained["reason"]
+                    result.at[index, "favorite_supporting_evidence"] = json.dumps(retained["evidence"], separators=(",", ":"))
+                    result.at[index, "favorite_cross_market_state"] = retained["cross_market_state"]
+                    result.at[index, "favorite_final_qualified_at"] = at
+                    result.at[index, "favorite_snapshot_id"] = _snapshot_id(row, at)
+                    row = result.loc[index].copy()
+                    raw_favorite = True
 
         if active and mlb_static_favorite(source) and raw_favorite and not mlb_static_favorite(row):
             # Preserve v5's own promotion timing when its first observation
@@ -1856,6 +1875,7 @@ def _qualify_market(
     enforce_ncaaf_policy: bool = True,
     at: str | None = None,
     failures: dict[str, str] | None = None,
+    cfb_retained_side: str = "",
 ) -> dict | None:
     sport = str(row.get("sport", "")).lower()
     market = str(row.get("market_display", "")).upper()
@@ -1883,9 +1903,12 @@ def _qualify_market(
         other = next((item for item in sides if item is not side), None)
         if other is None:
             continue
+        retain_juice = bool(cfb_retained_side and identity == cfb_retained_side)
         base_quality = _base_quality(side)
         if sport in {"ncaaf", "cfb"} and _intact_ncaaf_partial_whipsaw(side):
             base_quality = True
+        elif retain_juice and _intact_ncaaf_partial_whipsaw(side, retain_juice=True):
+            base_quality = _quality_failure(side) in {"", "Unrecovered Whipsaw failed the intact-move exception."}
         if not base_quality:
             failures[identity] = _quality_failure(side)
             continue
@@ -1927,7 +1950,7 @@ def _qualify_market(
                 continue
         ncaaf_gate = {}
         if enforce_ncaaf_policy and sport in {"ncaaf", "cfb"}:
-            ncaaf_gate, cross_state = _ncaaf_gate_for_market(row, side, game_rows)
+            ncaaf_gate, cross_state = _ncaaf_gate_for_market(row, side, game_rows, retain_juice=retain_juice)
             if not ncaaf_gate["passed"]:
                 failures[identity] = ncaaf_gate["reason"]
                 continue
@@ -2569,7 +2592,7 @@ def _resolve_cfb_spread_conflicts(current: pd.DataFrame, at: str) -> None:
             _set_review(current, index, "late_invalidated", reason, at)
 
 
-def _ncaaf_favorite_gate(row: pd.Series, side: dict, cross_state: str) -> dict:
+def _ncaaf_favorite_gate(row: pd.Series, side: dict, cross_state: str, *, retain_juice=False) -> dict:
     """Apply NCAAF-only market-confirmation gates without changing Market Reads."""
     market = "SPREAD"
     opened = _line_value(side.get("open_line"), market)
@@ -2609,14 +2632,17 @@ def _ncaaf_favorite_gate(row: pd.Series, side: dict, cross_state: str) -> dict:
             "NCAAF Favorite withheld: a spread of ±3 or less requires affirmative Moneyline/cross-market confirmation.",
         )
     recovered = _truthy(side.get("whipsaw_recovered")) or "Whipsaw Recovered" in context
-    intact_partial_whipsaw = _intact_ncaaf_partial_whipsaw(side)
+    intact_partial_whipsaw = _intact_ncaaf_partial_whipsaw(side, retain_juice=retain_juice)
     if str(side.get("path", "")) == "Whipsaw" and not recovered and not intact_partial_whipsaw:
         return _ncaaf_gate_result(
             False, True, "unresolved_whipsaw", move,
             "NCAAF Favorite withheld: whipsaw movement has not retained at least 80% of the move, "
             "stayed within six material direction changes, and held for 30 minutes.",
         )
-    if intact_partial_whipsaw:
+    if intact_partial_whipsaw and retain_juice and not _intact_ncaaf_partial_whipsaw(side):
+        status = "favorable_juice_retention"
+        reason = "Confirmed CFB Favorite retained after favorable juice movement at the same spread."
+    elif intact_partial_whipsaw:
         status = "stable_partial_whipsaw"
         reason = "NCAAF Favorite confirmed by a materially intact whipsaw move that held for at least 30 minutes."
     elif key_exception and not standard_move:
@@ -2630,11 +2656,12 @@ def _ncaaf_gate_for_market(
     row: pd.Series,
     side: dict,
     game_rows: pd.DataFrame | None,
+    *, retain_juice=False,
 ) -> tuple[dict, str]:
     market = str(row.get("market_display", "")).upper()
     if market == "SPREAD":
         cross_state = _corresponding_moneyline_state(side, game_rows)
-        return _ncaaf_favorite_gate(row, side, cross_state), cross_state
+        return _ncaaf_favorite_gate(row, side, cross_state, retain_juice=retain_juice), cross_state
     spread_side = _matching_market_side(game_rows, "SPREAD", side.get("flagged_side"))
     ml_confirms = (
         str(side.get("response_direction", "")).upper() == "TOWARD"
@@ -2657,6 +2684,58 @@ def _ncaaf_gate_result(passed: bool, move_gate: bool, status: str, move: float, 
         "move": round(move, 3),
         "reason": reason,
     }
+
+
+def _retain_cfb_favorable_juice(row, source, game_rows, now):
+    """Reapply the ordinary rule to an active spread with fresh directional hold proof."""
+    if (source is None or source.get("favorite_rule_version") != CONFIG.ncaaf_version
+            or _truthy(source.get("favorite_late_invalidated"))
+            or game_rows["red_fox_favorite"].map(_truthy).any()
+            or any(game_rows.get(field, pd.Series(dtype=str)).map(_truthy).any()
+                   for field in ("cross_market_mismatch", "cross_market_opener_mismatch_verified"))):
+        return None
+    name = source.get("favorite_side", "")
+    selected = _side_identity(name)
+    pair = _sides(row)
+    matches = [item for item in pair if _side_identity(item.get("flagged_side")) == selected]
+    if not selected or len(pair) != 2 or len(matches) != 1:
+        return None
+    side = matches[0]
+    hold = _number(side.get("cfb_whipsaw_retention_minutes"))
+    if hold is None or hold < CONFIG.ncaaf_partial_whipsaw_confirmation_minutes or _intact_ncaaf_partial_whipsaw(side):
+        return None
+    previous = favorite_side_quote(source)
+    current = str(side.get("current_line") or "")
+    line = _line_value(previous, "SPREAD")
+    if line is None or _line_value(current, "SPREAD") != line:
+        return None
+    prices = [re.search(r"(?:@\s*|\()([+-]\d{3,4})\s*\)?$", quote) for quote in (previous, current)]
+    if not all(prices) or any(abs(float(match[1])) < 100 for match in prices):
+        return None
+    before, after = (_american_implied_probability(float(match[1])) for match in prices)
+    if after < before:
+        return None
+    observed = pd.to_datetime(side.get("source_latest_at"), utc=True, errors="coerce")
+    if (pd.isna(observed) or not pd.Timedelta(0) <= now - observed <= pd.Timedelta(minutes=CONFIG.whipsaw_freshness_minutes)
+            or any(pd.to_datetime(item.get("source_latest_at"), utc=True, errors="coerce") != observed for item in pair)):
+        return None
+    moneyline = _matching_market_row(game_rows, "MONEYLINE", name)
+    peer = _matching_market_side(game_rows, "MONEYLINE", name)
+    if (moneyline is None or not peer or len(_sides(moneyline)) != 2
+            or _corresponding_moneyline_state(side, game_rows) != "confirmation"
+            or _side_identity(moneyline.get("supported_side", "")) not in {"", selected}
+            or _quality_failure(peer) not in {"", "Unrecovered Whipsaw failed the intact-move exception."}
+            or any(pd.to_datetime(item.get("source_latest_at"), utc=True, errors="coerce") != observed for item in _sides(moneyline))):
+        return None
+    decision = _qualify_market(row, game_rows, cfb_retained_side=selected)
+    if (not decision or decision["ncaaf_gate"].get("market_move_status") != "favorable_juice_retention"
+            or decision["pathway"] != source.get("favorite_pathway")
+            or _side_identity(decision["side"]) != selected):
+        return None
+    decision["evidence"]["cfb_whipsaw_retention_minutes"] = hold
+    decision["evidence"]["whipsaw_confirmation_minutes"] = side.get("whipsaw_confirmation_minutes")
+    decision["evidence"]["prior_spread_quote"] = previous
+    return decision
 
 
 def _pathway(side: dict, other: dict, sport: str, market: str) -> str:
@@ -2838,7 +2917,7 @@ def _intact_partial_whipsaw(side: dict) -> bool:
     )
 
 
-def _intact_ncaaf_partial_whipsaw(side: dict) -> bool:
+def _intact_ncaaf_partial_whipsaw(side: dict, *, retain_juice=False) -> bool:
     """Allow a mature CFB move without requiring the path label to fully recover.
 
     The ordinary partial-whipsaw gate remains unchanged for every other sport.
@@ -2853,6 +2932,7 @@ def _intact_ncaaf_partial_whipsaw(side: dict) -> bool:
     material_changes = _number(side.get("material_direction_changes"))
     if material_changes is None:
         material_changes = _number(side.get("line_dir_changes"))
+    clock_field = "cfb_whipsaw_retention_minutes" if retain_juice else "whipsaw_confirmation_minutes"
     return bool(
         retention is not None
         and retention >= CONFIG.ncaaf_partial_whipsaw_min_retention
@@ -2862,8 +2942,8 @@ def _intact_ncaaf_partial_whipsaw(side: dict) -> bool:
         and not _truthy(side.get("active_worsening_reversal"))
         and str(side.get("response_direction", "")).upper() == "TOWARD"
         and _has_meaningful_move(side)
-        and _truthy(side.get("whipsaw_confirmation_ready"))
-        and (_number(side.get("whipsaw_confirmation_minutes")) or 0)
+        and (retain_juice or _truthy(side.get("whipsaw_confirmation_ready")))
+        and (_number(side.get(clock_field)) or 0)
         >= CONFIG.ncaaf_partial_whipsaw_confirmation_minutes
     )
 
