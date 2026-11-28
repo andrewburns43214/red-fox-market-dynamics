@@ -11,6 +11,7 @@ import pandas as pd
 
 from anomaly_board import _market_read_semantics
 from cross_market_split import apply_cross_market_split
+from nba_public_experiment import is_experiment
 from red_fox_favorite import cfb_spread_favorite, nba_public_favorite, mlb_static_favorite
 
 
@@ -60,8 +61,11 @@ def audit(board: pd.DataFrame) -> dict[str, object]:
         dtype=str,
     )
     pathway_support = pd.Series(False, index=before.index)
-    for index, row in before.loc[favorites & published_supported_identity.eq("")].iterrows():
-        if not (cfb_spread_favorite(row) or nba_public_favorite(row) or mlb_static_favorite(row)):
+    experimental = pd.Series(False, index=before.index)
+    if favorites.any():
+        experimental.loc[favorites] = [is_experiment(row) for _, row in before.loc[favorites].iterrows()]
+    for index, row in before.loc[favorites & (published_supported_identity.eq("") | experimental)].iterrows():
+        if not (cfb_spread_favorite(row) or nba_public_favorite(row) or mlb_static_favorite(row) or experimental.at[index]):
             continue
         try:
             sides = json.loads(_text(row.get("market_sides")) or "[]")
@@ -73,9 +77,16 @@ def audit(board: pd.DataFrame) -> dict[str, object]:
         identity = favorite_identity.at[index]
         exact = sum(_identity(side.get("flagged_side"), row.get("market_display")) == identity
                     for side in sides if isinstance(side, dict))
-        pathway_support.at[index] = bool(identity and exact == 1 and evidence.get("current_line"))
+        proof = evidence.get("current_line")
+        if experimental.at[index]:
+            proof = (evidence.get("experimental") is True and evidence.get("entry_source_at") and
+                     evidence.get("source_state_at") and proof and any(
+                         _identity(side.get("flagged_side"), row["market_display"]) == identity
+                         and side.get("current_line") == proof for side in sides if isinstance(side, dict)))
+        pathway_support.at[index] = bool(identity and exact == 1 and proof)
     favorites_without_supported = favorites & published_supported_identity.eq("") & ~pathway_support
-    favorites_on_different_side = favorites & published_supported_identity.ne("") & favorite_identity.ne(published_supported_identity)
+    favorites_on_different_side = (favorites & published_supported_identity.ne("") & favorite_identity.ne(published_supported_identity)
+                                   & ~(experimental & pathway_support))
 
     anomalies: list[dict[str, str]] = []
     for _, row in after.iterrows():

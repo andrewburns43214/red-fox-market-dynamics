@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 import nba_public_experiment as experiment
+from audit_directional_integrity import audit
 from performance_ledger import update_performance_ledger
 from red_fox_favorite import apply_red_fox_favorites, update_favorite_tracking
 from tests.test_red_fox_favorite import market, side
@@ -39,6 +40,8 @@ def test_experiment_confirms_prefers_entry_and_settles_once(tmp_path, monkeypatc
     monkeypatch.setattr(experiment, "settings", lambda: (False, experiment.utc(ACTIVATION)))
     assert capture(data, "2026-11-29T00:31:00Z", -174, 150, retrace=True).iloc[0].red_fox_favorite == "true"
     last = capture(data, "2026-11-29T00:52:00Z", -179, 155, retrace=True)
+    last.at[0, "supported_side"] = "Away"
+    assert audit(last)["favorites_on_different_supported_side"] == 0
     archived = read(data, "red_fox_favorite_freeze_candidates.csv")
     frozen = experiment.reconcile(last, archived, data, pd.Timestamp("2026-11-29T01:01:00Z"))
     assert len(frozen) == 1 and frozen.iloc[0].freeze_method == experiment.HANDOFF

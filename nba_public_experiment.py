@@ -185,9 +185,12 @@ def state_path(data_dir):
 
 def read_state(data_dir):
     try:
-        return json.loads(state_path(data_dir).read_text(encoding="utf-8"))
+        games = json.loads(state_path(data_dir).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
+    if not isinstance(games, dict) or any(not isinstance(game, dict) for game in games.values()):
+        raise ValueError("NBA experiment journal must map fixtures to evidence")
+    return games
 
 
 def project(board, tracking, data_dir, now):
@@ -279,7 +282,8 @@ def project(board, tracking, data_dir, now):
             continue
         evidence = dict(entry_line=entry["entry_line"], entry_source_at=entry["at"],
                         source_state_at=quote["at"], t30_verified_at=state.get("reviewed", ""),
-                        experimental=True, activated_at=activation, entry_quote=entry, current_quote=quote)
+                        experimental=True, activated_at=activation, current_line=quote["entry_line"],
+                        open_line=quote["open_price"], bets_pct=quote["tickets"], money_pct=quote["money"])
         values = dict(red_fox_favorite="true", favorite_side=quote["label"], favorite_pathway=PATHWAY, favorite_rule_version=VERSION,
                       favorite_first_qualified_at=entry["at"], favorite_final_qualified_at=quote["at"], favorite_state="qualified",
                       favorite_originally_qualified="true", favorite_snapshot_id=rf._snapshot_id(row, quote["at"]),
