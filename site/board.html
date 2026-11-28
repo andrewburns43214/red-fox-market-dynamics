@@ -2755,35 +2755,47 @@ function splitCell(r){
       <span class="spct" style="${splitPctStyle('money',r.money_pct)}">${r.money_pct?Number(r.money_pct).toFixed(0)+'%':'-'}</span>
     </div>`;
 }
-function marketSides(r){
+function matchupParticipants(game){
+  return String(game||'').split(/\s+(?:@|vs?\.?)\s+/i).map(name=>name.trim());
+}
+function totalSideIdentity(label){
+  if(/^(?:over|o)\b/i.test(label)) return 'OVER';
+  if(/^(?:under|u)\b/i.test(label)) return 'UNDER';
+  return '';
+}
+function teamLaneIdentity(name){
+  return String(name||'').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
+}
+function marketSides(r,{aligned=false}={}){
   let sides=[];
   try { sides=JSON.parse(r.market_sides||'[]'); } catch(error) { sides=[]; }
   if(!Array.isArray(sides)||!sides.length) sides=[r];
-  const mkt=String(r.market_display||'').toUpperCase();
-  const game=String(r.game||'');
-  const teamOrder=game.includes(' @ ')?game.split(' @ '):game.split(/\s+vs\s+/i);
-  const [away='',home='']=teamOrder;
-  const score=side=>{
-    const label=String(side.flagged_side||'').toLowerCase();
-    if(mkt==='TOTAL') return label.includes('over')?0:label.includes('under')?1:2;
-    const matches=name=>{ const short=String(name).trim().toLowerCase().split(/\s+/).pop(); return label.includes(String(name).trim().toLowerCase())||Boolean(short&&label.includes(short)); };
-    if(matches(away)) return 0;
-    if(matches(home)) return 1;
-    return 2;
-  };
-  return sides.slice().sort((a,b)=>score(a)-score(b));
+  const market=String(r.market_display||'').toUpperCase();
+  const lanes=market==='TOTAL'?['OVER','UNDER']:matchupParticipants(r.game).map(teamLaneIdentity);
+  if(sides.length===2&&lanes.length===2&&lanes.every(Boolean)&&lanes[0]!==lanes[1]){
+    // Strength/rank can put either team first in the feed. A display row
+    // may use paired quotes positionally only after both identities match.
+    const byIdentity=new Map(sides.map(side=>[marketSideIdentity(side,r),side]));
+    if(byIdentity.size===2&&lanes.every(identity=>byIdentity.has(identity))){
+      return lanes.map(identity=>byIdentity.get(identity));
+    }
+  }
+  return aligned?[]:sides;
 }
 function sideLabel(side,r){
-  const text=String(side.flagged_side||'').trim();
-  if(String(r.market_display||'').toUpperCase()==='TOTAL') return /^under/i.test(text)?'UNDER':'OVER';
-  return text.replace(/\s[+-]\d+(?:\.\d+)?(?:\s*\([^)]*\))?\s*$/,'')||text;
+  const text=String(side?.flagged_side||'').trim();
+  if(String(r.market_display||'').toUpperCase()==='TOTAL') return totalSideIdentity(text)||text;
+  return text.replace(/\s[+\-−]\d+(?:\.\d+)?(?:\s*\([^)]*\))?\s*$/,'')||text;
 }
-function displaySideLabel(side,r){ const label=sideLabel(side,r); return String(r.market_display||'').toUpperCase()==='TOTAL'?(label==='UNDER'?'Under':'Over'):label; }
+function displaySideLabel(side,r){
+  const label=sideLabel(side,r);
+  return label==='UNDER'?'Under':label==='OVER'?'Over':label;
+}
 function marketSideIdentity(side,r){
   const market=String(r?.market_display||'').toUpperCase();
   const label=String(side?.flagged_side||'').trim();
-  if(market==='TOTAL') return /^under|^u\b/i.test(label)?'UNDER':'OVER';
-  return sideLabel({flagged_side:label},r).trim().toLowerCase();
+  if(market==='TOTAL') return totalSideIdentity(label);
+  return teamLaneIdentity(sideLabel({flagged_side:label},r));
 }
 function sideSignals(side){
   const seen=new Set();
@@ -2801,7 +2813,7 @@ function sideSignals(side){
 }
 function teamIntelligenceName(row,index,name){
   const text=escHtml(name), game=String(row.game||'');
-  if(!row.game_id||!row.sport||game.split(/\s+@\s+|\s+vs?\.?\s+/i).length!==2) return text;
+  if(!row.game_id||!row.sport||matchupParticipants(game).length!==2) return text;
   return '<button type="button" class="team-intelligence-name" data-team-intelligence aria-haspopup="dialog" aria-expanded="false" data-team="'+index+'" data-game="'+escHtml(game)+'" data-fixture="'+escHtml(row.game_id)+'" data-start="'+escHtml(row.kickoff_iso)+'" data-sport="'+escHtml(row.sport)+'" data-market="'+escHtml(row.market_display)+'" aria-label="Team Intelligence for '+text+'" title="Team Intelligence">'+text+'</button>';
 }
 function teamIntelligenceMatch(row){
@@ -2810,14 +2822,11 @@ function teamIntelligenceMatch(row){
 }
 function gameLanes(r){
   const game=String(r.game||'');
-  const separator=game.includes(' @ ')?' @ ':game.match(/\s+vs\s+/i)?.[0]||' @ ';
-  const parts=game.split(separator);
-  const away=parts[0]||game||'—', home=parts[1]||'';
-  const marker=/vs/i.test(separator)?'vs':'@';
+  const [away=game||'?',home='']=matchupParticipants(game);
   const favorite=isRedFoxFavorite(r);
   const favoriteSide=favorite&&['SPREAD','MONEYLINE'].includes(String(r.market_display||'').toUpperCase())
     ?marketSideIdentity({flagged_side:r.favorite_side},r):'';
-  const awayIdentity=away.trim().toLowerCase(), homeIdentity=home.trim().toLowerCase();
+  const awayIdentity=teamLaneIdentity(away), homeIdentity=teamLaneIdentity(home);
   const teamName=(name,identity,index)=>{
     const label=teamIntelligenceName(r,index,name);
     if(!favoriteSide||identity!==favoriteSide||awayIdentity===homeIdentity) return '<span class="game-lane-name">'+label+'</span>';
@@ -2842,7 +2851,7 @@ function gameLanes(r){
     +'</div>';
 }
 function twoSideSplitCell(r){
-  const sides=marketSides(r);
+  const sides=marketSides(r,{aligned:true});
   if(sides.length<2) return '<div class="two-side-missing">Paired side data unavailable</div>';
   const isTotal=String(r.market_display||'').toUpperCase()==='TOTAL';
   return '<div class="two-side-cell two-side-splits '+(isTotal?'is-total':'is-team')+'">'+sides.slice(0,2).map(side=>{
@@ -2853,7 +2862,7 @@ function twoSideSplitCell(r){
   }).join('')+'</div>';
 }
 function twoSideLineCell(r,field){
-  const sides=marketSides(r);
+  const sides=marketSides(r,{aligned:true});
   if(sides.length<2) return '<div class="two-side-missing">—</div>';
   const current=field==='current_line';
   return '<div class="two-side-cell two-side-lines '+(current?'two-side-current':'')+'">'+sides.slice(0,2).map(side=>'<div class="two-side-row"><span class="two-side-label" title="'+escHtml(displaySideLabel(side,r))+'">'+escHtml(displaySideLabel(side,r))+'</span><span class="two-side-line">'+escHtml(side[field]||'—')+'</span>'+(current?sideMovementHtml(side,r):'')+'</div>').join('')+'</div>';
@@ -2910,7 +2919,7 @@ function sideMovementHtml(side,row){
   return '<span class="market-move '+cls+'" title="'+escHtml(MOVEMENT_TOOLTIP)+'" aria-label="'+escHtml(MOVEMENT_TOOLTIP)+'">'+descriptor+' · '+direction+'</span>';
 }
 function twoSideReadCell(r){
-  const sides=marketSides(r);
+  const sides=marketSides(r,{aligned:true});
   if(sides.length<2) return '<div class="two-side-missing">Market read loading</div>';
   const strongest=strongestSideIndex(sides,r);
   return '<div class="two-side-cell two-side-read">'+sides.slice(0,2).map((side,index)=>{
