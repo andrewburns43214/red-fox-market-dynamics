@@ -822,7 +822,8 @@ def _refresh(coverage):
             print(f'[mlb-static] new promotions held: {type(error).__name__}: {error}', flush=True)
             mlb_promotion_games = frozenset()
     board = update_favorite_tracking(board, DATA, as_of=newest_snapshot, market_history=history,
-                                     nba_config=nba_config, nhl_selections=nhl_selections,
+                                     nba_config=nba_config, nba_experiment_now=datetime.now(timezone.utc),
+                                     nhl_selections=nhl_selections,
                                      mlb_enabled=bool(mlb_promotion_games) if mlb_promotion_games is not None else None,
                                      mlb_promotion_games=mlb_promotion_games, deferred_markets=deferred,
                                      unavailable_sports=unavailable_sports)

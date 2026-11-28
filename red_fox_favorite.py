@@ -18,6 +18,7 @@ import shutil
 import pandas as pd
 from anomaly_board import quote_change
 from nhl_release_config import official_nhl_favorite
+import nba_public_experiment as nba_experiment
 from snapshot_store import atomic_snapshot, snapshot_lock
 from ufc_bout_integrity import (PROOF as UFC_PROOF, read_market_proof as ufc_market_proof,
                                 retain_favorite_quotes as retain_ufc_quotes, row_proof as ufc_row_proof)
@@ -429,6 +430,7 @@ def update_favorite_tracking(
     market_history: pd.DataFrame | None = None,
     cfb_enabled: frozenset[str] | None = None,
     nba_config: tuple[bool, bool] | None = None,
+    nba_experiment_now=None,
     nhl_hypothetical: bool = False,
     nhl_selections: dict | None = None,
     mlb_enabled: bool | None = None,
@@ -463,6 +465,14 @@ def update_favorite_tracking(
                                      nhl_hypothetical=nhl_hypothetical, deferred_markets=deferred_markets,
                                      unavailable_sports=unavailable_sports)
     current = _apply_manual_favorite_inclusions(current, at)
+    try:
+        current = nba_experiment.project(current, history, data_dir, at if nba_experiment_now is None else nba_experiment_now)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"[nba-experiment] Awaiting verified lifecycle state: {type(error).__name__}", flush=True)
+        waiting = set(history.loc[history["favorite_rule_version"].eq(nba_experiment.VERSION), "game_id"]) if not history.empty else set()
+        if waiting:
+            current.loc[current["sport"].eq("nba") & current["market_display"].eq("MONEYLINE")
+                        & current["game_id"].isin(waiting), "_nba_experiment_waiting"] = "true"
     if nhl_selections:
         from nhl_official_release import publish_official
 
@@ -530,6 +540,10 @@ def update_favorite_tracking(
             evidence = json.loads(row["favorite_supporting_evidence"])
             first_line = evidence["entry_line"]
             current.at[index, "favorite_first_qualified_at"] = evidence["entry_source_at"]
+        if favorite and nba_experiment.is_experiment(row):
+            evidence = json.loads(row["favorite_supporting_evidence"])
+            first_line = evidence["entry_line"]
+            current.at[index, "favorite_first_qualified_at"] = evidence["entry_source_at"]
         same_snapshot = (
             favorite and prior is not None
             and str(prior.get("favorite_state", "")) == "qualified"
@@ -541,13 +555,15 @@ def update_favorite_tracking(
                 record["entry_observed_at"] = (
                     entry_time or str(prior.get("entry_observed_at", "")) if same_identity else record["source_observed_at"]
                 )
-                if nhl_replacement:
+                if nhl_replacement or nba_experiment.is_experiment(row):
                     record["entry_observed_at"] = evidence["entry_source_at"]
                 if ufc_verified:
                     record["entry_observed_at"] = (str(prior.get('entry_observed_at') or '') if same_identity else '') or record['source_observed_at']
                 records.append(record)
         elif (prior is not None and str(prior.get("favorite_state", "")) == "qualified"
               and row.get("_ufc_integrity") != "collision"):
+            if nba_experiment.is_experiment(prior) and _truthy(row.get("_nba_experiment_waiting")):
+                continue
             record = {column: str(prior.get(column, "")) for column in TRACKING_COLUMNS}
             sport = str(row.get("sport", "")).lower()
             rejection = str(row.get("favorite_reason", "")).strip() if sport in {"ufc", "nhl"} else ""
@@ -617,7 +633,7 @@ def update_favorite_tracking(
         "_visibility_restored", "_favorite_legacy_qualified", "_favorite_legacy_side",
         "_favorite_legacy_reason", "_ncaaf_move_gate_passed",
         "_ncaaf_market_move_status", "_ncaaf_decision_reason", "_favorite_gate_reason",
-        "_nba_release_mismatch", "_nba_removal_explanation",
+        "_nba_release_mismatch", "_nba_removal_explanation", "_nba_experiment_waiting",
         "_nhl_paused_cohort", "_nhl_paused_side", "_nhl_paused_pathway", "_nhl_paused_version",
         "_ufc_integrity", "_ufc_market_proof",
     ], errors="ignore")
@@ -985,6 +1001,8 @@ def _apply_visibility_lock(
         raw_favorite = _truthy(row.get("red_fox_favorite"))
         active = key in by_market and _official_active(by_market[key], key, now)
         source = archived_rows.get(key)
+        if nba_experiment.is_experiment(source) and not raw_favorite:
+            continue
         ufc_verified = identity[0] == 'ufc' and row.get('_ufc_integrity') == 'verified'
         if identity[0] == 'ufc' and row.get('_ufc_integrity') in {'verified','withheld'}:
             proof = ufc_market_proof(row)
@@ -2406,7 +2424,7 @@ def _nba_cross_mismatch(game: pd.DataFrame) -> bool:
 def _apply_nba_release(current: pd.DataFrame, tracking: pd.DataFrame, at: str,
                        pilot_enabled: bool, hold_legacy: bool) -> pd.DataFrame:
     versions = tracking.get("favorite_rule_version", pd.Series(dtype=str))
-    if current.empty or not (pilot_enabled or hold_legacy or versions.eq(NBA_PUBLIC_VERSION).any()):
+    if current.empty or not (pilot_enabled or hold_legacy or versions.isin({NBA_PUBLIC_VERSION, nba_experiment.VERSION}).any()):
         return current
     nba = current.loc[current["sport"].eq("nba")]
     if nba.empty:
@@ -2428,8 +2446,9 @@ def _apply_nba_release(current: pd.DataFrame, tracking: pd.DataFrame, at: str,
         first = occupied.get(event)
         first_pilot = nba_public_favorite(first)
         active_pilot = any(nba_public_favorite(state) for state in active)
-        if hold_legacy or first_pilot:
-            legacy_sides = {_side_identity(state["favorite_side"]) for state in active if not nba_public_favorite(state)}
+        if hold_legacy or first_pilot or nba_experiment.is_experiment(first):
+            legacy_sides = {_side_identity(state["favorite_side"]) for state in active
+                            if not nba_public_favorite(state) and not nba_experiment.is_experiment(state)}
             for index, row in game.loc[game["red_fox_favorite"].eq("true")].iterrows():
                 if _side_identity(row.get("favorite_side")) not in legacy_sides:
                     _clear_favorite(current, index, "New legacy NBA Favorite promotion withheld.")

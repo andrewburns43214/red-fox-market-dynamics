@@ -26,6 +26,7 @@ from red_fox_favorite import (
 )
 from team_aliases import normalize_team_name
 from nhl_release_config import OFFICIAL_HANDOFF, official_nhl_favorite
+import nba_public_experiment as nba_experiment
 from manual_favorites import HANDOFF as MANUAL_HANDOFF
 import ufc_bout_integrity as ufc
 
@@ -500,7 +501,7 @@ def _market_movement_value(value: object, market: object) -> float | None:
 
 def _confirm_favorite_with_final_raw_market(candidate: pd.Series, raw: pd.Series | None) -> dict | None:
     """Return final side evidence when a retained Favorite did not move adversely."""
-    if (raw is None or official_nhl_favorite(candidate) or mlb_static_favorite(candidate)
+    if (raw is None or official_nhl_favorite(candidate) or mlb_static_favorite(candidate) or nba_experiment.is_experiment(candidate)
             or str(candidate.get("favorite_late_invalidated", "")).lower() in {"1", "true", "yes"}):
         return None
     try:
@@ -601,7 +602,8 @@ def favorite_handoff_states(
         return pd.DataFrame()
     candidates = apply_favorite_exclusions(candidates)
     if "favorite_rule_version" in candidates:
-        candidates = candidates.loc[~candidates.apply(official_nhl_favorite, axis=1)]
+        candidates = candidates.loc[~candidates.apply(official_nhl_favorite, axis=1)
+                                    & candidates["favorite_rule_version"].ne(nba_experiment.VERSION)]
     favorite = candidates[
         candidates.get("red_fox_favorite", pd.Series("false", index=candidates.index))
         .astype(str).str.lower().isin({"1", "true", "yes"})
@@ -699,7 +701,7 @@ def suppress_stale_retained_favorites(
     history["_recorded_at"] = utc_series(history["recorded_at"], history.index)
     for index in candidates:
         row = result.loc[index]
-        if row.get("freeze_method") in {ufc.HANDOFF, MANUAL_HANDOFF} or (official_nhl_favorite(row) and row.get("freeze_method") == OFFICIAL_HANDOFF):
+        if row.get("freeze_method") in {ufc.HANDOFF, MANUAL_HANDOFF, nba_experiment.HANDOFF} or (official_nhl_favorite(row) and row.get("freeze_method") == OFFICIAL_HANDOFF):
             continue
         kickoff = pd.to_datetime(row.get("kickoff_iso", ""), errors="coerce", utc=True)
         scoped = history
@@ -996,6 +998,7 @@ def main(scores_only: bool = False) -> None:
         print(f"[nhl-official] handoff state unavailable: {type(exc).__name__}: {exc}", flush=True)
         official_games = {}
     live = reconcile_official_handoffs(live, candidates, official_games, now)
+    live = nba_experiment.reconcile(live, candidates, DATA, now)
     from manual_favorites import freeze_overrides, manual_score
 
     live = freeze_overrides(live, market_candidates, DATA, bouts, notices, now)

@@ -52,7 +52,10 @@ FAVORITE_SPORTS = (
     ("nhl", "NHL"),
     ("ufc", "UFC"),
 )
+import nba_public_experiment as nba_experiment
+
 FAVORITE_RULE_VERSIONS = frozenset({
+    nba_experiment.VERSION,
     "red_fox_favorite_v2",
     "red_fox_favorite_v3",
     "red_fox_favorite_v4",
@@ -557,6 +560,9 @@ def _frozen_records(frozen: pd.DataFrame, history: pd.DataFrame, source_name: st
         if pd.isna(kickoff) or kickoff < SUPPORTED_SIDE_VALID_FROM:
             continue
         nhl_replacement = official_nhl_favorite(row)
+        nba_test = nba_experiment.is_experiment(row)
+        if nba_test and (row.get("freeze_method") != nba_experiment.HANDOFF or not _truthy(row.get("red_fox_favorite"))):
+            continue
         if nhl_replacement and (row.get("freeze_method") != OFFICIAL_HANDOFF or not _truthy(row.get("red_fox_favorite"))):
             continue
         ufc_proof = ufc.row_proof(row) if row.get("sport") == "ufc" else {}
@@ -570,7 +576,7 @@ def _frozen_records(frozen: pd.DataFrame, history: pd.DataFrame, source_name: st
         if row.get("favorite_origin") == "manual" and not manual:
             continue
         published_supported = _text(row.get("supported_side"))
-        extra = (cfb_spread_favorite(row) or nba_public_favorite(row) or nhl_replacement
+        extra = (cfb_spread_favorite(row) or nba_public_favorite(row) or nhl_replacement or nba_test
                  or mlb_static_favorite(row) or ufc_verified or manual) and _truthy(row.get("red_fox_favorite"))
         supported = _text(row.get("favorite_side")) if extra else published_supported
         if not supported:
@@ -603,6 +609,21 @@ def _frozen_records(frozen: pd.DataFrame, history: pd.DataFrame, source_name: st
         pathway = _text(row.get("favorite_pathway")) or lifecycle["pathway"] or _candidate_pathway(side_record, market_sides)
         tracked_decision = lifecycle["first_qualified_line"]
         decision_line, decision_price = _line_and_price(market, supported, tracked_decision)
+        if nba_test:
+            try:
+                proof = json.loads(row["favorite_supporting_evidence"])
+                event = history.loc[history["sport"].eq("nba") & history["game_id"].astype(str).eq(str(row["game_id"]))
+                                    & history["favorite_rule_version"].eq(nba_experiment.VERSION)
+                                    & history["favorite_state"].eq("qualified")
+                                    & history["entry_observed_at"].eq(proof["entry_source_at"])
+                                    & history["first_qualified_line"].eq(proof["entry_line"])]
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not favorite or event.empty or not any(event["favorite_side"].map(_identity).eq(_identity(supported))):
+                continue
+            tracked_decision = proof["entry_line"]
+            decision_line, decision_price = _line_and_price(market, supported, tracked_decision)
+            lifecycle["entry_observed_at"] = proof["entry_source_at"]
         if manual:
             quote_at = pd.to_datetime(row.get("manual_quote_at"), errors="coerce", utc=True)
             if (not favorite or not _text(row.get("manual_provider_event_id"))
