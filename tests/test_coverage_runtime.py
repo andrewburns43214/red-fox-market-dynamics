@@ -1,4 +1,6 @@
 import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +16,38 @@ from main import (
     validate_snapshot_rows,
 )
 from publication_coverage import CoverageStore, PublicationCoverage, ScrapeCoverage, keys
+
+
+def test_archiver_read_snapshot_does_not_block_capture_journal(tmp_path):
+    store = CoverageStore(tmp_path)
+    with closing(sqlite3.connect(store.path, timeout=0)) as observer:
+        observer.execute("BEGIN")
+        assert observer.execute("SELECT count(*) FROM runs").fetchone() == (0,)
+        capture = ScrapeCoverage(tmp_path, "ufc")
+        capture.captured()
+        assert observer.execute("SELECT count(*) FROM runs").fetchone() == (0,)
+    with closing(store.connect()) as writer:
+        assert writer.execute("SELECT state FROM runs WHERE kind='CAPTURE'").fetchone() == ("COMPLETE",)
+
+
+def test_cfb_kickoff_coverage_does_not_count_expired_missing_quotes(tmp_path):
+    now = pd.Timestamp("2026-11-28T20:43:00Z")
+    store = CoverageStore(tmp_path)
+    store.update([dict(sport="ncaaf", game_id=event, market_display="MONEYLINE", dk_start_iso=kickoff)
+                  for event, kickoff in (("started", "2026-11-28T20:40:00Z"),
+                                         ("pregame", "2026-11-28T20:50:00Z"),
+                                         ("still_displayed", "2026-11-28T20:40:00Z"))],
+                 "legacy", "CAPTURED")
+    board = pd.DataFrame([dict(sport="ncaaf", game_id="still_displayed", market_display="MONEYLINE")])
+    path = tmp_path / "anomaly_board.csv"
+    board.to_csv(path, index=False)
+    publication = PublicationCoverage(tmp_path, now)
+    publication.last_captures = {("ncaaf", e, "MONEYLINE"): "2026-11-28T20:20:00Z"
+                                 for e in ("started", "pregame")}
+    summary = publication.publish(board, path, filter_publication_eligible_markets)
+    assert summary["sports"]["ncaaf"]["excluded_by_reason"] == {"STALE_CAPTURE": 1}
+    assert summary["sports"]["ncaaf"]["published"] == 1
+    assert summary["publication_conflicts"] == 0
 
 
 def test_coverage_accounts_for_fresh_ncaab_reschedule_only(tmp_path):

@@ -1,7 +1,7 @@
 """Independent historical quote, decision and settlement index."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import csv
 from datetime import datetime, timedelta, timezone
 from itertools import groupby
@@ -348,7 +348,7 @@ def ingest_coverage(db, path):
     """Retain dated publication evidence without copying full rendered HTML."""
     old = db.execute("SELECT value FROM jobs WHERE name='coverage_watermark'").fetchone()
     start = old[0] if old else ""
-    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5) as coverage:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as coverage:
         records = coverage.execute("""
           SELECT sport,game_id,market_display,recorded_at,state,payload
           FROM transitions WHERE recorded_at>=? ORDER BY recorded_at

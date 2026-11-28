@@ -37,6 +37,10 @@ class CoverageStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.path = self.root / "publication_coverage.sqlite3"
         with self.connect() as db:
+            # Archive readers must not stall the next sport's journal writes.
+            # WAL persists in the database and is changed only for old stores.
+            if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                db.execute("PRAGMA journal_mode=WAL")
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS markets (sport TEXT, game_id TEXT, market_display TEXT,
                     payload TEXT NOT NULL, PRIMARY KEY(sport, game_id, market_display));
@@ -47,6 +51,7 @@ class CoverageStore:
                 CREATE TABLE IF NOT EXISTS transitions (run_id TEXT, sport TEXT, game_id TEXT,
                     market_display TEXT, recorded_at TEXT, state TEXT, payload TEXT);
                 CREATE INDEX IF NOT EXISTS transitions_market ON transitions(sport,game_id,market_display);
+                CREATE INDEX IF NOT EXISTS transitions_clock ON transitions(recorded_at);
                 CREATE TABLE IF NOT EXISTS maintenance (key TEXT PRIMARY KEY, value TEXT);
             ''')
 
@@ -273,6 +278,10 @@ class PublicationCoverage:
             supported = key[0] in {"nfl", "ncaaf", "nba", "ncaab", "mlb", "nhl", "ufc"} and key[2] in {"MONEYLINE", "SPREAD", "TOTAL"}
             in_window = position in in_window_positions
             pregame = bool(pd.notna(effective_kickoff) and effective_kickoff > self.now - pd.Timedelta(minutes=5))
+            # The board may display quotes briefly after scheduled kickoff.
+            # Missing CFB quotes after that cutoff are no longer pregame gaps.
+            if key[0] == "ncaaf" and key not in published and pd.notna(effective_kickoff) and effective_kickoff <= self.now:
+                pregame = False
             enabled = key[0] in enabled_sports
             league_verified = item.get("discovery_basis") != "RAW_DK_HEADER" or item.get("league_identified") is True
             target = supported and enabled and league_verified and in_window and pregame
