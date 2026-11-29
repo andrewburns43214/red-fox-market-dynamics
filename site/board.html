@@ -1478,7 +1478,12 @@ td:last-child { border-radius: 0 8px 8px 0; }
 .live-game-name { margin-top:6px; font-size:14px; font-weight:800; line-height:1.25; }
 .live-status { margin-top:5px; color:var(--text3); font:700 9px var(--mono); text-transform:uppercase; letter-spacing:.05em; }
 .live-game-score-actions { flex:0 0 auto; display:grid; justify-items:end; gap:3px; }
-.live-score { text-align:right; font:800 17px var(--mono); white-space:nowrap; }
+.live-score {
+  text-align:right; white-space:nowrap;
+  font:700 18px/1.2 Arial, sans-serif;
+  font-variant-numeric:lining-nums tabular-nums;
+  font-feature-settings:"zero" 0;
+}
 .live-save { display:inline-flex; align-items:center; justify-content:center; width:30px; height:30px; padding:0; border:0; border-radius:50%; background:transparent; color:var(--red); font:400 22px/1 var(--sans); cursor:pointer; }
 .live-save:hover { background:var(--red-soft); }
 .live-save:focus-visible { outline:2px solid var(--red); outline-offset:2px; }
@@ -1714,7 +1719,6 @@ body{padding-left:280px;background:#faf9f6}.topbar,.tabs,.metricbar{display:none
   .tab .tbadge{background:transparent!important;border-color:var(--border)!important;color:#050708!important}
   .tab.active .tbadge{background:#fbe4e1!important;border-color:#efb5ae!important;color:var(--red)!important}
   .tab .tbadge{display:inline-flex!important;align-items:center;justify-content:center;min-width:23px!important;height:23px;padding:0 6px!important;border-radius:999px;font:700 9px/1 var(--sans)!important;font-style:normal!important;font-variant-numeric:tabular-nums}
-  .live-score{font-family:var(--sans)!important;font-style:normal!important;font-variant-numeric:tabular-nums}
   .board{padding-top:10px!important}
 
   /* Mobile card polish: retain the full side names while giving every card

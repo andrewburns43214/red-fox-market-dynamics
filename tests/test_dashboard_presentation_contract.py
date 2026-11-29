@@ -450,10 +450,13 @@ def test_internal_favorite_review_state_is_not_customer_visible():
     assert "At 20 minutes, the official Favorite and KPI state lock" not in BOARD
 
 
-def test_mobile_counts_and_live_scores_use_centered_sans_numerals():
+def test_mobile_counts_and_live_scores_use_readable_sans_numerals():
     assert "display:inline-flex!important;align-items:center;justify-content:center;min-width:23px!important;height:23px" in BOARD
     assert "font:700 9px/1 var(--sans)!important" in BOARD
-    assert ".live-score{font-family:var(--sans)!important;font-style:normal!important" in BOARD
+    score_style = BOARD.split(".live-score {", 1)[1].split("}", 1)[0]
+    assert "font:700 18px/1.2 Arial, sans-serif" in score_style
+    assert "font-variant-numeric:lining-nums tabular-nums" in score_style
+    assert 'font-feature-settings:"zero" 0' in score_style
 
 
 def test_movement_chart_uses_clickable_market_moves_on_desktop_and_mobile():
