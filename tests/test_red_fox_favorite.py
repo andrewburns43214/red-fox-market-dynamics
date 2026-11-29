@@ -567,6 +567,95 @@ def test_nfl_positive_spread_exception_accepts_a_crossing_of_key_ten():
     assert is_favorite(result([market("nfl", "SPREAD", pair_for(arizona), supported_side="Arizona +9.5")]))
 
 
+
+def nfl_extended_capture(opening, current, ml, *, bets=27, money=12, keys="K10", **spread_options):
+    candidate = side(
+        f"Away {current:+g}", f"{current:+g} (-105)", bets=bets, money=money,
+        open_line=f"{opening:+g} (-112)", line_move=abs(opening - current), **spread_options,
+    )
+    candidate["key_numbers_crossed"] = keys
+    rows = [market("nfl", "SPREAD", pair_for(candidate, side(
+        f"Home {-current:+g}", f"{-current:+g} (-115)", bets=100-bets, money=100-money,
+        reaction="Watch", direction="AGAINST", kpi=False,
+    )))]
+    if ml is not None:
+        direction, points = ml
+        rows.append(market("nfl", "MONEYLINE", [
+            side("Away", "+350", reaction="Watch", direction=direction, price_move=points, kpi=False),
+            side("Home", "-450", reaction="Watch", direction="LIMITED", kpi=False),
+        ]))
+    return pd.DataFrame([dict(row, kickoff_iso="2026-09-06T21:00:00Z") for row in rows])
+
+
+def track_nfl_extended(board, tmp_path, *times):
+    for clock in times:
+        at = "2026-09-06T" + clock + ":00Z"
+        final = track_fresh_capture(apply_red_fox_favorites(board, as_of=at), tmp_path, as_of=at)
+    return final
+
+
+@pytest.mark.parametrize("opening,current,ml,expected", [
+    (10, 9.5, None, False),
+    (10, 9.5, ("AGAINST", 0.84), False),
+    (10, 9.5, ("TOWARD", 2.49), False),
+    (10, 9.5, ("TOWARD", 2.5), True),
+    (10.5, 10, ("TOWARD", 3), True),
+    (9.5, 9, ("TOWARD", 3), False),
+    (9.5, 8.5, ("LIMITED", 0), True),
+    (9.5, 8.5, ("AGAINST", 3), False),
+    (8.5, 9.5, ("TOWARD", 3), False),
+    (10.5, 10.5, ("TOWARD", 3), False),
+    (3.5, 3, ("LIMITED", 0), True),
+])
+def test_nfl_extended_promotion_uses_current_spread_and_same_side_moneyline(tmp_path, opening, current, ml, expected):
+    board = nfl_extended_capture(opening, current, ml)
+    assert not is_favorite(track_nfl_extended(board, tmp_path, "18:00"))
+    assert is_favorite(track_nfl_extended(board, tmp_path, "18:10")) is expected
+
+
+def test_extended_promotion_requires_two_captures_under_revised_gate(tmp_path, monkeypatch):
+    import red_fox_favorite as rf
+
+    weak = nfl_extended_capture(10, 9.5, ("LIMITED", 0))
+    # Seed the pending receipt written by the pre-release code.
+    original = rf._apply_visibility_lock
+    with monkeypatch.context() as patch:
+        patch.setattr(rf, "_apply_visibility_lock",
+                      lambda *args, **options: original(*args, **options, nfl_extended_promotion=False))
+        assert not is_favorite(track_nfl_extended(weak, tmp_path, "18:00"))
+    supported = nfl_extended_capture(10, 9.5, ("TOWARD", 3))
+    assert not is_favorite(track_nfl_extended(supported, tmp_path, "18:10"))
+    assert is_favorite(track_nfl_extended(supported, tmp_path, "18:20"))
+
+
+def test_extended_promotion_gate_preserves_retention_and_checks_raw_reinstatement_and_whipsaw_restoration(tmp_path):
+    neutral = ("LIMITED", 0)
+    confirmed = ("TOWARD", 3)
+    initial = nfl_extended_capture(10, 9.5, confirmed)
+    assert is_favorite(track_nfl_extended(initial, tmp_path, "17:00", "17:10"))
+    assert is_favorite(track_nfl_extended(nfl_extended_capture(10, 9.5, neutral), tmp_path, "17:20", "17:30"))
+
+    removed = nfl_extended_capture(10, 9.5, neutral, bets=60, money=65)
+    assert not is_favorite(track_nfl_extended(removed, tmp_path, "17:40", "17:50"))
+    assert not is_favorite(track_nfl_extended(nfl_extended_capture(10, 9.5, neutral), tmp_path, "18:00", "18:10"))
+
+    recovered = dict(path="Whipsaw", material_direction_changes=5, whipsaw_retention=1.0,
+                     whipsaw_confirmation=True, whipsaw_confirmation_minutes=20)
+    weak_recovery = nfl_extended_capture(10, 9.5, neutral, **recovered)
+    assert not is_favorite(track_nfl_extended(weak_recovery, tmp_path, "18:20", "18:30"))
+    strong_recovery = nfl_extended_capture(10, 9.5, confirmed, **recovered)
+    assert not is_favorite(apply_red_fox_favorites(strong_recovery))
+    applied = track_nfl_extended(strong_recovery, tmp_path, "18:40", "18:50")
+    assert is_favorite(applied)
+    assert "fully returned and held" in applied.iloc[0].favorite_reason
+
+
+def test_extended_half_point_does_not_bypass_closing_window_material_move_gate(tmp_path):
+    confirmed = nfl_extended_capture(10, 9.5, ("TOWARD", 3))
+    checked = track_nfl_extended(confirmed, tmp_path, "20:25", "20:35")
+    assert not is_favorite(checked)
+
+
 def test_nfl_positive_spread_exception_is_blocked_by_moneyline_contradiction():
     arizona = side(
         "Arizona +9.5", "+9.5 (-110)", bets=35, money=38,
@@ -1827,7 +1916,7 @@ def test_customer_badge_and_sort_contract_preserve_active_market_semantics():
     assert "const BOARD_SORTS={FAVORITES:'Red Fox Favorites'" in board
     assert "let boardSortMode='FAVORITES';" in board
     assert "liveRecentSort==='FAVORITES'" in board
-    assert '<option value="FAVORITES">Red Fox Favorites</option>' in board
+    assert '<option value="FAVORITES">Red Fox Favorites &amp; Time</option>' in board
     assert ".favorite-plane-spacer{display:block;height:32px" in board
     assert ".favorite-plane-spacer{display:none!important}" in board
     assert ".red-fox-favorite-badge{width:108px;height:36px;max-width:calc(100% - 42px)}" in board

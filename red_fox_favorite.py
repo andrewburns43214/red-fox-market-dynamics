@@ -876,6 +876,7 @@ def _apply_visibility_lock(
     nhl_hypothetical: bool = False,
     deferred_markets: frozenset[tuple[str, str, str]] = frozenset(),
     unavailable_sports: frozenset[str] = frozenset(),
+    nfl_extended_promotion: bool = True,
 ) -> pd.DataFrame:
     """Apply the two-stage T-40 review window and T-20 display lock with safety suppression."""
     if current is None or "kickoff_iso" not in current:
@@ -1215,6 +1216,26 @@ def _apply_visibility_lock(
             row = result.loc[index].copy()
             raw_favorite = True
 
+        # Gate new NFL extended-range promotions after the alternate recovery
+        # path has run. An already active Favorite of the same side stays on
+        # the existing retention rules, including at the closing lock.
+        if nfl_extended_promotion and identity[0] == "nfl" and identity[2] == "SPREAD" and raw_favorite:
+            target = _side_identity(row.get("favorite_side", ""))
+            continuing = active and source is not None and target == _side_identity(source.get("favorite_side", ""))
+            if not continuing:
+                side = next((item for item in _sides(row) if _side_identity(item.get("flagged_side")) == target), None)
+                value = _line_value((side or {}).get("current_line"), "SPREAD")
+                if value is not None and CONFIG.spread_max < value <= CONFIG.nfl_positive_spread_max:
+                    game_rows = current.loc[current["sport"].eq(key[0]) & current["game_id"].astype(str).eq(key[1])]
+                    failure = stale_reason or _nfl_extended_spread_promotion_failure(side, value, game_rows)
+                    if failure:
+                        _clear_favorite(result, index, failure)
+                        row = result.loc[index].copy()
+                        raw_favorite = False
+                    else:
+                        row = row.copy()
+                        row["_nfl_extended_promotion"] = True
+
         if minutes > review_minutes:
             # Additions and ordinary removals both need two consecutive
             # ten-minute pulls. This prevents one-cycle classification or
@@ -1463,6 +1484,9 @@ def _review_source_observed_at(row: pd.Series, side_name: object) -> str:
     return str(side.get("source_latest_at") or "").strip()
 
 
+_NFL_EXTENDED_PROMOTION_REVIEW_TAG = " [NFL extended spread v2]"
+
+
 def _review_confirmed(history: pd.DataFrame, key: tuple[str, str, str], action: str, now: pd.Timestamp,
                       candidate: pd.Series | None, *, observed_row: pd.Series | None = None) -> bool:
     scoped = _review_rows(history, key)
@@ -1475,6 +1499,8 @@ def _review_confirmed(history: pd.DataFrame, key: tuple[str, str, str], action: 
         & scoped.get("favorite_side", pd.Series("", index=scoped.index)).map(_side_identity).eq(identity[0])
         & scoped.get("favorite_rule_version", pd.Series("", index=scoped.index)).eq(identity[1])
     )
+    if action == "addition" and _truthy(candidate.get("_nfl_extended_promotion")):
+        matching &= scoped["reason"].str.endswith(_NFL_EXTENDED_PROMOTION_REVIEW_TAG)
     ufc_proof = ufc_market_proof(candidate) if key[0].lower() == "ufc" and candidate is not None else {}
     if ufc_proof:
         matching &= scoped["reason"].str.endswith(f"[UFC bout {ufc_proof['bout_id']}]")
@@ -1538,6 +1564,8 @@ def _review_record(row: pd.Series, at: str, state: str, action: str, reason: str
     proof = ufc_market_proof(candidate) if row.get("sport") == "ufc" else {}
     if state == "pending" and proof:
         reason = f"{reason} [UFC bout {proof['bout_id']}]"
+    if state == "pending" and action == "addition" and _truthy(candidate.get("_nfl_extended_promotion")):
+        reason += _NFL_EXTENDED_PROMOTION_REVIEW_TAG
     return {
         "recorded_at": at, "sport": row.get("sport", ""), "game_id": row.get("game_id", ""),
         "game": row.get("game", ""), "market_display": row.get("market_display", ""),
@@ -3106,6 +3134,25 @@ def _football_favorite_moneyline_gate(side: dict, spread: dict, spread_value: fl
         if spread_money > CONFIG.football_short_home_max_spread_money:
             return False
     return True
+
+
+def _nfl_extended_spread_promotion_failure(side: dict, value: float, game_rows: pd.DataFrame) -> str:
+    """Check a new or reinstated spread above +8 through +10 at its current quote."""
+    if not _number_is_eligible("nfl", "SPREAD", value, side, game_rows):
+        return "NFL extended-range Favorite withheld: the spread, split or reversal requirements failed."
+    cross_state = _corresponding_moneyline_state(side, game_rows)
+    if cross_state == "contradiction":
+        return "NFL extended-range Favorite withheld: matching moneyline movement contradicted the spread."
+    opening = _line_value(side.get("open_line"), "SPREAD")
+    move = opening - value if opening is not None else 0
+    if move >= CONFIG.nfl_extended_spread_min_move:
+        return ""
+    half_at_ten = move == 0.5 and 10 in (opening, value) and "K10" in _parts(side.get("key_numbers_crossed"))
+    if half_at_ten and cross_state == "confirmation":
+        return ""
+    if half_at_ten:
+        return "NFL extended-range Favorite withheld: a half-point move at 10 requires confirming same-side moneyline movement."
+    return "NFL extended-range Favorite withheld: requires a full point toward the side or a confirmed half-point move at 10."
 
 
 def _corresponding_moneyline_state(spread_side: dict, game_rows: pd.DataFrame | None) -> str:
