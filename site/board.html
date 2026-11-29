@@ -1181,10 +1181,16 @@ td:last-child { border-radius: 0 8px 8px 0; }
 .game-lane { display:flex; align-items:center; min-width:0; gap:6px; }
 .game-away { align-items:flex-end; padding-bottom:1px; }
 .game-lane-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); font-size:13px; font-weight:800; letter-spacing:-.02em; }
-.game-lane-name.is-favorite-side { display:inline-grid; grid-template-columns:minmax(0,max-content) 13.23px; column-gap:5px; align-items:center; min-width:0; overflow:visible; }
+.game-lane-name.is-favorite-side { display:inline-grid; grid-template-columns:minmax(0,max-content) 24px; column-gap:2px; align-items:center; min-width:0; overflow:visible; }
 .game-lane-team-text { overflow:hidden; text-overflow:ellipsis; }
+.game-lane-favorite-trigger {
+  display:grid; place-items:center; width:24px; height:24px; margin-block:-12px;
+  padding:0; border:0; border-radius:5px; background:none; cursor:pointer;
+}
+.game-lane-favorite-trigger:hover { background:var(--red-soft); }
+.game-lane-favorite-trigger:focus-visible { outline:2px solid var(--red); outline-offset:1px; }
 .game-lane-favorite-icon {
-  height:16px; margin-block:-8px;
+  width:13.23px; height:16px; pointer-events:none;
   /* Sample the original badge artwork and clip out its white backing. */
   background:url("assets/red-fox-favorite.png") -17.24px -11.985px / 120.915px 40.266px no-repeat;
   clip-path:polygon(
@@ -2831,7 +2837,9 @@ function gameLanes(r){
   const teamName=(name,identity,index)=>{
     const label=teamIntelligenceName(r,index,name);
     if(!favoriteSide||identity!==favoriteSide||awayIdentity===homeIdentity) return '<span class="game-lane-name">'+label+'</span>';
-    return '<span class="game-lane-name is-favorite-side"><span class="game-lane-team-text">'+label+'</span><span class="game-lane-favorite-icon" role="img" aria-label="Red Fox Favorite" title="Red Fox Favorite"></span></span>';
+    return '<span class="game-lane-name is-favorite-side"><span class="game-lane-team-text">'+label+'</span>'+
+      '<button type="button" class="game-lane-favorite-trigger" aria-label="Open Red Fox Favorite information and records" title="Open Red Fox Favorite information and records"'+
+      favoriteBadgeTrigger(r)+'><span class="game-lane-favorite-icon" aria-hidden="true"></span></button></span>';
   };
   const mismatch=hasCrossMarketMismatch(r), split=hasCrossMarketSplit(r), crossMarket=mismatch||split, hasHeader=favorite||crossMarket;
   const header=hasHeader?'<div class="game-favorite-header'+(crossMarket?' has-cross-market':'')+'"><span class="game-sport">'+spChip(r.sport)+'</span>'+(favorite?favoriteBadge('',r):'')+(mismatch?crossMarketMismatchBadge():split?crossMarketSplitBadge():'')+'</div>':'';
@@ -3419,7 +3427,7 @@ function splitBadgeKeydown(event,anchor){
   if(event.key==='Escape'){event.preventDefault();hideSplitTooltip();anchor.blur();}
 }
 document.addEventListener('click',event=>{
-  if(!event.target.closest('.red-fox-favorite-badge'))hideFavoriteTooltip();
+  if(!event.target.closest('.red-fox-favorite-badge,.game-lane-favorite-trigger'))hideFavoriteTooltip();
   if(!event.target.closest('.cross-market-mismatch-badge'))hideIntegrityTooltip();
   if(!event.target.closest('.cross-market-split-badge'))hideSplitTooltip();
 });
@@ -3431,12 +3439,15 @@ function isExperimentalNbaFavorite(row){
 function experimentalNbaFavoriteLabel(){
   return '<span class="game-sport" title="Controlled NBA qualification trial">Experimental</span>';
 }
+function favoriteBadgeTrigger(row){
+  const identity=row?` data-favorite-event="${escHtml(row.game_id)}" data-favorite-sport="${escHtml(row.sport)}" data-favorite-market="${escHtml(row.market_display)}"`:'';
+  return `${identity} aria-haspopup="dialog" aria-describedby="favorite-badge-tooltip" onmouseenter="showFavoriteTooltip(this)" onmouseleave="if(document.activeElement!==this)hideFavoriteTooltip()" onfocus="showFavoriteTooltip(this)" onblur="hideFavoriteTooltip()" onclick="event.stopPropagation();hideFavoriteTooltip();openFavoriteBadge(this)" onkeydown="favoriteBadgeKeydown(event,this)"`;
+}
 function favoriteBadge(context='',row){
   const detail=String(context||'').trim();
   const alt=detail?`Red Fox Favorite — ${escHtml(detail)}`:'Red Fox Favorite';
   const title=detail?`Red Fox Favorite pregame market: ${escHtml(detail)}`:'Open Red Fox Favorite information and records';
-  const identity=row?` data-favorite-event="${escHtml(row.game_id)}" data-favorite-sport="${escHtml(row.sport)}" data-favorite-market="${escHtml(row.market_display)}"`:'';
-  return `<img class="red-fox-favorite-badge" src="assets/red-fox-favorite.png" alt="${alt}" title="${title}" role="button" tabindex="0"${identity} aria-describedby="favorite-badge-tooltip" onmouseenter="showFavoriteTooltip(this)" onmouseleave="if(document.activeElement!==this)hideFavoriteTooltip()" onfocus="showFavoriteTooltip(this)" onblur="hideFavoriteTooltip()" onclick="event.stopPropagation();hideFavoriteTooltip();openFavoriteBadge(this)" onkeydown="favoriteBadgeKeydown(event,this)">${isExperimentalNbaFavorite(row)?experimentalNbaFavoriteLabel():''}`;
+  return `<img class="red-fox-favorite-badge" src="assets/red-fox-favorite.png" alt="${alt}" title="${title}" role="button" tabindex="0"${favoriteBadgeTrigger(row)}>${isExperimentalNbaFavorite(row)?experimentalNbaFavoriteLabel():''}`;
 }
 function crossMarketSplitBadge(){ return '<button class="cross-market-badge cross-market-split-badge" type="button" aria-describedby="cross-market-split-tooltip" onmouseenter="showSplitTooltip(this)" onmouseleave="if(document.activeElement!==this)hideSplitTooltip()" onfocus="showSplitTooltip(this)" onblur="hideSplitTooltip()" onclick="event.stopPropagation();hideSplitTooltip();openSignalGuide(\'Cross-Market Split\')" onkeydown="splitBadgeKeydown(event,this)"><span class="cross-market-icon" aria-hidden="true">↔</span>Cross-Market Split</button>'; }
 function crossMarketMismatchBadge(){ return '<button class="cross-market-badge cross-market-mismatch-badge" type="button" aria-describedby="integrity-badge-tooltip" onmouseenter="showIntegrityTooltip(this)" onmouseleave="if(document.activeElement!==this)hideIntegrityTooltip()" onfocus="showIntegrityTooltip(this)" onblur="hideIntegrityTooltip()" onclick="event.stopPropagation();hideIntegrityTooltip();openSignalGuide(\'Cross-Market Mismatch\')" onkeydown="integrityBadgeKeydown(event,this)"><span class="cross-market-icon" aria-hidden="true">↔</span>Cross-Market Mismatch</button>'; }
