@@ -20,7 +20,7 @@
 <link rel="stylesheet" href="/historical-comparison.css?v=12">
 <script src="/historical-comparison.js?v=16" defer></script>
 <link rel="stylesheet" href="/team-intelligence.css?v=5">
-<script src="/team-intelligence.js?v=7" defer></script>
+<script src="/team-intelligence.js?v=8" defer></script>
 <script>
 // Keep the server-side access cookie aligned with the signed-in Supabase session.
 (function () {
@@ -2814,7 +2814,7 @@ function sideSignals(side){
 function teamIntelligenceName(row,index,name){
   const text=escHtml(name), game=String(row.game||'');
   if(!row.game_id||!row.sport||matchupParticipants(game).length!==2) return text;
-  return '<button type="button" class="team-intelligence-name" data-team-intelligence aria-haspopup="dialog" aria-expanded="false" data-team="'+index+'" data-game="'+escHtml(game)+'" data-fixture="'+escHtml(row.game_id)+'" data-start="'+escHtml(row.kickoff_iso)+'" data-sport="'+escHtml(row.sport)+'" data-market="'+escHtml(row.market_display)+'" aria-label="Team Intelligence for '+text+'" title="Team Intelligence">'+text+'</button>';
+  return '<button type="button" class="team-intelligence-name" data-team-intelligence aria-haspopup="dialog" aria-expanded="false" data-team="'+index+'" data-game="'+escHtml(game)+'" data-fixture="'+escHtml(row.game_id)+'" data-start="'+escHtml(row.kickoff_iso)+'" data-live-recent="'+(['in','post'].includes(String(row.score_state||'').toLowerCase()))+'" data-sport="'+escHtml(row.sport)+'" data-market="'+escHtml(row.market_display)+'" aria-label="Team Intelligence for '+text+'" title="Team Intelligence">'+text+'</button>';
 }
 function teamIntelligenceMatch(row){
   const game=String(row.game||''), parts=game.split(/(\s+@\s+|\s+vs?\.?\s+)/i);

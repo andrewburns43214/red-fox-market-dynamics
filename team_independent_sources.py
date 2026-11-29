@@ -477,12 +477,14 @@ def summarize(rows, fixtures, now, status, provider, closing_lines=None):
         same = [r for r in pairs[tuple(sorted(keys))]
                 if datetime.fromisoformat(r["start"]).astimezone(ET).date() == start]
         # Same-day doubleheaders are ambiguous absent exact kickoff reconciliation.
-        if len(same) != 1 or not same[0]["scheduled"] or same[0]["as_of"] < cutoff:
+        current = fixture["start"] <= now
+        if len(same) != 1 or (not current and not same[0]["scheduled"]) or same[0]["as_of"] < cutoff:
             continue
+        profile_date = datetime.fromisoformat(now).astimezone(ET).date() if current else start
         teams = {}
         for key in keys:
             games = sorted((r for r in grouped[key] if r["scores"] is not None and r["start"] < now
-                            and datetime.fromisoformat(r["start"]).astimezone(ET).date() < start),
+                            and (current or datetime.fromisoformat(r["start"]).astimezone(ET).date() < start)),
                            key=lambda r: r["start"], reverse=True)
             if not games:
                 continue
@@ -515,10 +517,11 @@ def summarize(rows, fixtures, now, status, provider, closing_lines=None):
                            r["venue"] != "neutral" and r["keys"][side] == key)]
                 if at_site:
                     sites[label] = record(at_site, key)
-            strength_key = (key, start)
+            strength_key = (key, profile_date, current)
             if strength_key not in strengths_by_team:
-                local_midnight = datetime.combine(start, datetime.min.time(), ET)
-                strengths_by_team[strength_key] = schedule_strength(games, key, grouped, min(now, utc(local_midnight)))
+                local_midnight = datetime.combine(profile_date, datetime.min.time(), ET)
+                strengths_by_team[strength_key] = schedule_strength(
+                    games, key, grouped, now if current else min(now, utc(local_midnight)))
             teams[key] = {"schedule_strength": strengths_by_team[strength_key], "games": len(games), "record": record(games, key),
                           "scored": round(sum(s[0] for s in sums)/len(games), 2),
                           "allowed": round(sum(s[1] for s in sums)/len(games), 2),
@@ -531,7 +534,7 @@ def summarize(rows, fixtures, now, status, provider, closing_lines=None):
                           "venue_verified": all(r["venue"] is not None for r in games)}
         if len(teams) == 2:
             fixture.setdefault("sporting", {})["independent"] = {
-                "provider": LABELS[provider], "at": same[0]["as_of"], "teams": teams,
+                "provider": LABELS[provider], "at": same[0]["as_of"], "teams": teams, "current": current,
                 "partitions": status["partitions"], "expected_partitions": status["expected_partitions"],
             }
             total += 1
@@ -958,34 +961,36 @@ def independent_context(state, fixtures, sport, now, guard, network, key_directo
     if sport not in PROVIDERS:
         return {}
     timestamp = datetime.fromisoformat(now)
-    upcoming = [r for r in fixtures.values() if r["start"] > now and r.get("markets")]
+    recent = utc(timestamp - timedelta(days=2))
+    published = [r for r in fixtures.values() if r.get("markets") and r["start"] >= recent]
+    upcoming = [r for r in published if r["start"] > now]
+    active = upcoming if sport == "ufc" else published
     provider = PROVIDERS[sport][0]
     feed = Feed(state, provider, timestamp, guard, network, key_directory)
-    if not upcoming or not feed.key:
+    if not active or not feed.key:
         if market_history is not None:
             completed = ufc_completed_backfill(state, feed) if sport == "ufc" else market_schedule(state, sport, now, {})
             if sport == "nhl":
                 puck_backfill(state, feed, completed, archived_markets or {})
             market_history.extend(completed)
-        error = "not configured" if upcoming else "no upcoming market matchups"
+        error = "not configured" if active else "no current market matchups"
         return {provider: {"coverage": 0, "error": error}}
     if sport == "ufc":
         status = ufc_context(feed, state, upcoming, market_history)
         if market_history is not None:
             market_history[:0] = ufc_completed_backfill(state, feed)
         return {provider: status}
-    upcoming.sort(key=lambda fixture: fixture["start"])
-    year = upcoming[0]["season"]
-    upcoming = [r for r in upcoming if r["season"] == year]
+    year = min(upcoming, key=lambda r: r["start"])["season"] if upcoming else max(r["season"] for r in active)
+    active = [r for r in active if r["season"] == year]
     rows, status = schedule(feed, state, sport, year)
     closing = college_market_lines(state, sport, year, feed) if rows else {}
-    covered = summarize(rows, upcoming, now, status, provider, closing if sport == "ncaaf" else None)
+    covered = summarize(rows, active, now, status, provider, closing if sport == "ncaaf" else None)
     if sport == "nhl":
         latest = cached(feed, state, "nhl-standings", "https://mcp.puckapi.com/v1/get_standings",
                         {"league": "nhl"}, nhl_standings, 16, cost=2)
         table = latest.get("data", {})
         if latest.get("at", "") >= utc(timestamp-timedelta(days=3)):
-            for fixture in upcoming:
+            for fixture in active:
                 cutoff = timestamp.astimezone(ET).date() - timedelta(days=3)
                 if (all((table.get(k, {}).get("snapshot_date") or "0000") >= str(cutoff) for k in fixture["keys"])
                         and fixture.get("sporting", {}).get("independent")):

@@ -43,7 +43,11 @@
   function fixture(snapshot, identity) {
     const row = Object.hasOwn(snapshot.fixtures, identity.fixture) && snapshot.fixtures[identity.fixture];
     if (!row || !Array.isArray(row.names) || !row.names.every((name, i) => keyName(name) === keyName(identity.game.split(/\s+@\s+|\s+vs?\.?\s+/i)[i]))) return null;
-    if (identity.start && !(row.published_starts || [row.start]).some(start => Date.parse(start) === Date.parse(identity.start))) return null;
+    // A newly published handoff can adjust kickoff before the team snapshot refreshes.
+    // Require the same fixture ID and ordered participants before allowing clock drift.
+    const tolerance = snapshot.sport === "ufc" ? 0 : 15 * 60000;
+    if (identity.start && !(row.published_starts || [row.start]).some(start =>
+      Math.abs(Date.parse(start) - Date.parse(identity.start)) <= tolerance)) return null;
     return row;
   }
 
@@ -87,19 +91,24 @@
     return '<button type="button" class="' + extraClass + '" data-ti-action="' + type + '" data-ti-value="' + markup(value) + '" aria-pressed="' + !!selected + '">' + markup(label) + '</button>';
   }
 
+  const teamCutoff = () => state.started
+    ? Date.parse(state.snapshot.generated)
+    : Math.min(Date.parse(state.fixture.start), Date.parse(state.snapshot.generated));
+
   function scoredGames(key) {
     const { snapshot, fixture } = state;
-    const floor = Math.min(Date.parse(fixture.start), Date.parse(snapshot.generated));
+    const floor = teamCutoff();
     return (snapshot.teams[key] || []).map(id => snapshot.games[id]).filter(game =>
       Date.parse(game.start) < floor
-      && (fixture.start > snapshot.generated || (game.source !== "nflverse" && Date.parse(game.source_at) < floor))
+      && (state.started || fixture.start > snapshot.generated
+        || (game.source !== "nflverse" && Date.parse(game.source_at) < floor))
     );
   }
 
   function seasonView(games) {
     const { snapshot, fixture } = state;
     const source = snapshot.sources.nflverse;
-    const league = !!source?.complete_regular_schedules?.includes(fixture.season) && fixture.start > snapshot.generated
+    const league = !!source?.complete_regular_schedules?.includes(fixture.season) && (state.started || fixture.start > snapshot.generated)
       && !source.error && Date.parse(snapshot.generated) - Date.parse(source.at) <= 3 * day;
     const selected = games.filter(game => game.season === fixture.season && (!league || (game.source === "nflverse" && game.stage === "REG")));
     return {league, games:selected};
@@ -153,7 +162,7 @@
     if (!scope.league) return {};
     if (!state.nflContext) {
       const { snapshot, fixture } = state;
-      const before = Math.min(Date.parse(fixture.start), Date.parse(snapshot.generated));
+      const before = teamCutoff();
       const league = Object.values(snapshot.games).filter(game => game.source === "nflverse" && game.stage === "REG"
         && game.season === fixture.season && Date.parse(game.start) < before);
       const opponents = new Map();
@@ -219,7 +228,7 @@
     const reports = state.fixture.sporting?.availability?.[team];
     if (!reports?.length) return "";
     const timestamp = state.fixture.sporting?.availability_at;
-    if (!timestamp || Date.parse(timestamp) > Math.min(Date.parse(state.fixture.start),Date.parse(state.snapshot.generated))
+    if (!timestamp || Date.parse(timestamp) > teamCutoff()
         || Date.parse(state.snapshot.generated) - Date.parse(timestamp) > 3*day) return "";
     const item = row => '<li><strong>' + markup(row.name) + '</strong><span>' + markup([
       row.status === "Did not practice" ? "Practice · Did not participate" : row.status,
@@ -247,14 +256,15 @@
     const { fixture } = state;
     const source = fixture.sporting?.independent;
     const observed = Date.parse(source?.at), now = Date.now();
-    return observed <= now && now - observed <= 7 * day && now < Date.parse(fixture.start) ? source : null;
+    return observed <= now && now - observed <= 7 * day
+      && (state.started ? source.current : now < Date.parse(fixture.start)) ? source : null;
   }
 
   function currentFbsRanking() {
     const { fixture } = state;
     const source = fixture.sporting?.cfb_elo;
     const now = Date.now(), observed = Date.parse(source?.at);
-    return now < Date.parse(fixture.start) && observed <= now && now - observed <= 2 * day ? source : null;
+    return (state.started || now < Date.parse(fixture.start)) && observed <= now && now - observed <= 2 * day ? source : null;
   }
 
   function independentFighter(team) {
@@ -362,7 +372,7 @@
     const streak = first && ["Win","Loss","Tie","Draw"].includes(first.outcome)
       ? first.outcome[0]+(streakCount<0 ? results.length : streakCount) : "—";
     // Day-only provider results cannot establish decimal rest days.
-    const days = first ? first.start ? (Date.parse(fixture.start)-Date.parse(first.start))/day
+    const days = first && !state.started ? first.start ? (Date.parse(fixture.start)-Date.parse(first.start))/day
       : (Date.parse(dateKey.format(new Date(fixture.start)))-Date.parse(first.date))/day : null;
     const view = {key, name:fixture.names[fixture.keys.indexOf(key)], games, results, issues, recent, fights, fighter, year, record,
       complete:official, sites, designated: !!(closedBaseball || preferred && !preferred.venue_verified),
@@ -691,11 +701,11 @@
 
   function historyGames(team) {
     const {snapshot,fixture} = state, extra = snapshot.market_history?.games || [];
-    const cutoff = Math.min(Date.parse(fixture.start),Date.parse(snapshot.generated));
+    const cutoff = teamCutoff();
     const dayBefore = dateKey.format(new Date(cutoff));
     return [...(snapshot.teams[team]||[]).map(id=>snapshot.games[id]),
       ...extra.filter(game=>game.keys.includes(team))].filter(game=>
-        game.date ? game.date<dayBefore : Date.parse(game.start)<cutoff
+        game.date ? (state.started ? game.date<=dayBefore : game.date<dayBefore) : Date.parse(game.start)<cutoff
       ).sort((a,b)=>(b.date||b.start).localeCompare(a.date||a.start));
   }
 
@@ -863,7 +873,7 @@
       +(snapshot.sport==="ufc"?note("Professional and UFC records have different scopes. Days between starts are approximate for date-only results."):"")
       +(views.some(v=>v.source)?note("Recent results merge only verified date, opponent and outcome matches."):"")
       +(views.some(v=>v.source?.schedule_strength?.record || v.nfl.opponentRecord)
-        ?note("Strength of schedule counts each opponent once. Opponent records exclude games against the selected team and include only results available before this matchup. Ties count as half a win."):"")
+        ?note("Strength of schedule counts each opponent once. Opponent records exclude games against the selected team and include results available at the time of the team profile. Ties count as half a win."):"")
       +(externalAts.size?note("ATS uses the Red Fox pregame quote where available. Closing-line fallbacks are labeled at the result and sourced from "+[...externalAts].join(", ")+"."):"")
       +(issues.length?'<p class="ti-note">Result checks</p><ul class="ti-source-list">'+[...new Set(issues)].map(issue=>'<li>'+markup(issue)+'</li>').join("")+'</ul>':"")
       +note(tab==="markets" ? "Historical ROI uses one unit risked per graded game with a verified price."
@@ -924,6 +934,7 @@
         return;
       }
       state = { snapshot, fixture: match, team: Number(identity.team), tab: "overview",
+        started: identity.liveRecent === "true" || Date.parse(match.start) <= Date.now(),
         market: snapshot.sport === "ufc" ? "MONEYLINE" : (markets.includes(identity.market) ? identity.market : "SPREAD"), total: "over" };
       render();
       body.scrollTop = 0;

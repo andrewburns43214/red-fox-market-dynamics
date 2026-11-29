@@ -152,6 +152,20 @@ class IndependentSourcesTest(unittest.TestCase):
         self.assertEqual(summarize(rows+[dict(rows[2], id="9")], [fixture], PUBLIC_NOW, status, "balldontlie"), 0)
         self.assertNotIn("sporting", fixture)
 
+    def test_published_live_profile_can_include_recent_verified_final(self):
+        rows = [dict(game_row("nba", 2026, nba_game(1, "2026-11-21")), as_of=PUBLIC_NOW),
+                dict(game_row("nba", 2026, nba_game(2, "2026-11-27")), as_of=PUBLIC_NOW),
+                dict(game_row("nba", 2026, nba_game(3, "2026-11-28", "7:00 pm ET")), as_of=PUBLIC_NOW)]
+        recent = {"keys": rows[1]["keys"], "start": rows[1]["start"]}
+        upcoming = {"keys": rows[2]["keys"], "start": rows[2]["start"]}
+        status = {"at": PUBLIC_NOW, "partitions": 1, "expected_partitions": 9}
+        later = (NOW + timedelta(hours=6)).isoformat(timespec="microseconds")
+        self.assertEqual(summarize(rows, [recent, upcoming], later, status, "balldontlie"), 2)
+        for fixture, current in ((recent, True), (upcoming, False)):
+            independent = fixture["sporting"]["independent"]
+            self.assertEqual(independent["current"], current)
+            self.assertEqual(independent["teams"]["boston celtics"]["record"], [2, 0, 0])
+
     def test_reference_spread_must_match_exact_provider_fixture_and_score(self):
         first = dict(game_row("nba", 2026, nba_game(1, "2026-11-21")), as_of=PUBLIC_NOW)
         upcoming = dict(game_row("nba", 2026, nba_game(2, "2026-11-28", "7:00 pm ET")), as_of=PUBLIC_NOW)
