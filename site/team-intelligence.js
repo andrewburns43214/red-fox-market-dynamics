@@ -42,13 +42,36 @@
 
   function fixture(snapshot, identity) {
     const row = Object.hasOwn(snapshot.fixtures, identity.fixture) && snapshot.fixtures[identity.fixture];
-    if (!row || !Array.isArray(row.names) || !row.names.every((name, i) => keyName(name) === keyName(identity.game.split(/\s+@\s+|\s+vs?\.?\s+/i)[i]))) return null;
+    const names = identity.game.split(/\s+@\s+|\s+vs?\.?\s+/i);
+    if (!row) return teamOnlyProfile(snapshot, identity, names);
+    if (!Array.isArray(row.names) || names.length !== 2 || !row.names.every((name, i) => keyName(name) === keyName(names[i]))) return null;
     // A newly published handoff can adjust kickoff before the team snapshot refreshes.
     // Require the same fixture ID and ordered participants before allowing clock drift.
     const tolerance = snapshot.sport === "ufc" ? 0 : 15 * 60000;
     if (identity.start && !(row.published_starts || [row.start]).some(start =>
       Math.abs(Date.parse(start) - Date.parse(identity.start)) <= tolerance)) return null;
     return row;
+  }
+
+  function teamOnlyProfile(snapshot, identity, names) {
+    // A fixture can reach the board before the next Team Intelligence snapshot.
+    // Only show team-level evidence when both participant names map unambiguously.
+    if (snapshot.sport === "ufc" || names.length !== 2 || !Number.isFinite(Date.parse(identity.start))) return null;
+    const matches = names.map(() => new Set());
+    const wanted = names.map(keyName);
+    for (const game of Object.values(snapshot.fixtures)) {
+      game.names.forEach((name, index) => {
+        const team = wanted.indexOf(keyName(name));
+        if (team >= 0) matches[team].add(game.keys[index]);
+      });
+    }
+    if (matches.some(set => set.size !== 1)) return null;
+    const keys = matches.map(set => [...set][0]);
+    if (keys[0] === keys[1] || keys.some(key => !Object.hasOwn(snapshot.teams, key))) return null;
+    const [year, month] = dateKey.format(new Date(identity.start)).split("-").map(Number);
+    const season = year - (["nfl", "ncaaf"].includes(snapshot.sport) && month <= 2
+      || ["nba", "nhl", "ncaab"].includes(snapshot.sport) && month < 8);
+    return { names, keys, start: identity.start, season, game: identity.game, teamOnly: true };
   }
 
   function ensureDialog() {
@@ -902,7 +925,9 @@
     else content = overview(view);
     dialog.querySelector(".ti-body").innerHTML = '<div class="ti-selectors ti-teams" aria-label="Team">' + fixture.names.map((name, i) => control(name, "team", i, team === i && tab !== "compare")).join("")
       + '</div><nav class="ti-selectors ti-tabs" aria-label="Team Intelligence views">' + tabs.map(([label, value]) => control(label, "tab", value, tab === value)).join("")
-      + '</nav><div class="ti-content">' + content + '</div>' + sourceFooter(tab==="compare"?fixture.keys.map(teamView):[view]);
+      + '</nav><div class="ti-content">'
+      + (fixture.teamOnly ? note("Team results are available. Matchup-specific data is still updating.") : "")
+      + content + '</div>' + sourceFooter(tab==="compare"?fixture.keys.map(teamView):[view]);
     if (action) {
       Array.from(dialog.querySelectorAll("[data-ti-action]")).find(el => el.dataset.tiAction === action && el.dataset.tiValue === value)?.focus({ preventScroll: true });
     }
