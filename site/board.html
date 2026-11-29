@@ -1484,7 +1484,8 @@ td:last-child { border-radius: 0 8px 8px 0; }
 .live-market-side-row:hover { background:#f6fbfa; }
 .live-market-side-row.is-supported { background:linear-gradient(90deg,rgba(21,134,106,.10),rgba(21,134,106,0)); }
 .live-market-side-row.is-supported:hover { background:linear-gradient(90deg,rgba(21,134,106,.13),rgba(21,134,106,.03)); }
-.live-market-side-row:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.live-market-quote { width:100%; padding:0; border:0; border-radius:2px; background:none; cursor:pointer; }
+.live-market-quote:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .live-market-side { min-width:0; font-size:12px; font-weight:700; line-height:1.25; }
 .live-market-meta { min-width:0; color:var(--text3); font:600 9px/1.35 var(--mono); text-align:left; overflow-wrap:anywhere; }
 .detail-frozen-status { margin-top:4px; color:var(--red); font:800 9px var(--mono); text-transform:uppercase; letter-spacing:.06em; }
@@ -3206,8 +3207,16 @@ function openLiveRecentCard(index,side,event){
   openGameDetail(allLiveRecent[index],side);
 }
 function liveMarketComparisonRow(section,item){
-  const sideArg=JSON.stringify(item.side.flagged_side||'').replace(/"/g,'&quot;');
-  const journey=`<button class="live-market-side-row${item.supported?' is-supported':''}" type="button" onclick="openGameDetail(allLiveRecent[${item.index}],${sideArg})" aria-label="Open frozen pregame ${escHtml(section.market)} market for ${escHtml(item.side.flagged_side||'side')}"><span class="live-market-side">${escHtml(item.side.flagged_side||'--')}</span><span class="live-market-meta">${escHtml(item.side.open_line||'--')} → ${escHtml(item.side.current_line||'--')} · ${escHtml(detailPercent(item.side.bets_pct))} Bets / ${escHtml(detailPercent(item.side.money_pct))} Money</span></button>`;
+  const label=String(item.side.flagged_side||'').trim();
+  const sideArg=JSON.stringify(label).replace(/"/g,'&quot;');
+  const name=sideLabel(item.side,item.row);
+  const teamIndex=section.market==='TOTAL'?-1:matchupParticipants(item.row.game)
+    .findIndex(team=>teamLaneIdentity(team)===teamLaneIdentity(name));
+  const side=teamIndex<0?escHtml(label||'--')
+    :teamIntelligenceName(item.row,teamIndex,name)+escHtml(label.slice(name.length));
+  const openMarket=`openGameDetail(allLiveRecent[${item.index}],${sideArg})`;
+  const openLabel=escHtml(`Open frozen pregame ${section.market} market for ${label||'side'}`);
+  const journey=`<div class="live-market-side-row${item.supported?' is-supported':''}" onclick="if(!event.target.closest('button')){${openMarket};event.stopPropagation()}"><span class="live-market-side">${side}</span><button type="button" class="live-market-meta live-market-quote" onclick="${openMarket}" aria-label="${openLabel}">${escHtml(item.side.open_line||'--')} → ${escHtml(item.side.current_line||'--')} · ${escHtml(detailPercent(item.side.bets_pct))} Bets / ${escHtml(detailPercent(item.side.money_pct))} Money</button></div>`;
   const history=window.redfoxHistory?.liveButton({...item.row,flagged_side:item.side.flagged_side});
   return history?'<div class="historic-live-lane">'+journey+history+'</div>':journey;
 }
