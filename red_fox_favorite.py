@@ -516,6 +516,8 @@ def update_favorite_tracking(
     for index, row in current.iterrows():
         key = tuple(str(row.get(column, "")) for column in keys)
         current_keys.add(key)
+        if _truthy(row.get("_cfb_kickoff_handoff")):
+            continue
         prior = previous.get(key)
         favorite = _truthy(row.get("red_fox_favorite"))
         nhl_replacement = favorite and official_nhl_favorite(row)
@@ -626,14 +628,15 @@ def update_favorite_tracking(
         temporary = path.with_name("." + path.name + ".tmp")
         updated.to_csv(temporary, index=False)
         temporary.replace(path)
-    _update_candidate_shadow(current, Path(data_dir), at)
+    cfb_handoff = current.get("_cfb_kickoff_handoff", pd.Series(False, index=current.index)).map(_truthy)
+    _update_candidate_shadow(current.loc[~cfb_handoff], Path(data_dir), at)
     retain_ufc_quotes(current, Path(data_dir))
     _update_freeze_candidates(current, Path(data_dir), at)
     return current.drop(columns=[
         "_visibility_restored", "_favorite_legacy_qualified", "_favorite_legacy_side",
         "_favorite_legacy_reason", "_ncaaf_move_gate_passed",
         "_ncaaf_market_move_status", "_ncaaf_decision_reason", "_favorite_gate_reason",
-        "_nba_release_mismatch", "_nba_removal_explanation", "_nba_experiment_waiting",
+        "_nba_release_mismatch", "_nba_removal_explanation", "_nba_experiment_waiting", "_cfb_kickoff_handoff",
         "_nhl_paused_cohort", "_nhl_paused_side", "_nhl_paused_pathway", "_nhl_paused_version",
         "_ufc_integrity", "_ufc_market_proof",
     ], errors="ignore")
@@ -851,6 +854,19 @@ def _visibility_lock_minutes(sport: str) -> float:
     return float(CONFIG.visibility_lock_minutes)
 
 
+def _frozen_cfb_games(data_dir: Path, now: pd.Timestamp) -> set[tuple[str, str]]:
+    """Use the completed Live & Recent handoff even if the book shifts kickoff."""
+    columns = ["sport", "game_id", "kickoff_iso", "frozen_at_utc"]
+    try:
+        live = pd.read_csv(data_dir / "live_recent.csv", usecols=columns, dtype=str, keep_default_na=False)
+    except (OSError, ValueError):
+        return set()
+    cfb = live.loc[live["sport"].isin({"ncaaf", "cfb"})]
+    started = pd.to_datetime(cfb["kickoff_iso"], format="mixed", errors="coerce", utc=True).le(now)
+    frozen = pd.to_datetime(cfb["frozen_at_utc"], format="mixed", errors="coerce", utc=True).notna()
+    return set(cfb.loc[started & frozen, ["sport", "game_id"]].itertuples(index=False, name=None))
+
+
 def _apply_visibility_lock(
     current: pd.DataFrame,
     history: pd.DataFrame,
@@ -981,6 +997,7 @@ def _apply_visibility_lock(
             result = pd.concat([result, pd.DataFrame(additions)], ignore_index=True, sort=False)
 
     cfb_games = dict(tuple(result.loc[result["sport"].isin({"ncaaf", "cfb"})].groupby(["sport", "game_id"], sort=False)))
+    frozen_cfb = _frozen_cfb_games(data_dir, now) if cfb_games else set()
     for index, row in result.iterrows():
         kickoff = pd.to_datetime(row.get("kickoff_iso", ""), errors="coerce", utc=True)
         if pd.isna(kickoff):
@@ -1002,6 +1019,16 @@ def _apply_visibility_lock(
         raw_favorite = _truthy(row.get("red_fox_favorite"))
         active = key in by_market and _official_active(by_market[key], key, now)
         source = archived_rows.get(key)
+        if key[:2] in cfb_games and (minutes <= 0 or key[:2] in frozen_cfb):
+            if active and source is not None:
+                _restore_favorite(result, index, source)
+                result.at[index, "favorite_reason"] = "Official Favorite retained after kickoff handoff."
+                _set_review(result, index, "locked_at_start", result.at[index, "favorite_reason"], at)
+            elif raw_favorite:
+                _clear_favorite(result, index, "CFB Favorite addition withheld after kickoff handoff.")
+            result.at[index, "_visibility_restored"] = "true"
+            result.at[index, "_cfb_kickoff_handoff"] = "true"
+            continue
         if nba_experiment.is_experiment(source) and not raw_favorite:
             continue
         ufc_verified = identity[0] == 'ufc' and row.get('_ufc_integrity') == 'verified'

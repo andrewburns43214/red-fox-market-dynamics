@@ -431,6 +431,41 @@ def test_cfb_favorable_juice_hold_preserves_removal_protections(tmp_path, failur
     assert not is_favorite(held)
 
 
+@pytest.mark.parametrize("shifted_kickoff", [False, True])
+def test_cfb_cannot_promote_a_raw_candidate_after_kickoff(tmp_path, shifted_kickoff):
+    kickoff = "2026-11-28T21:15:00Z"
+    observed = "2026-11-28T21:16:00Z"
+    at = "2026-11-28T21:17:00Z"
+    frame = cfb_whipsaw_juice_capture(observed, short_hold=False)
+    assert is_favorite(frame)
+    if shifted_kickoff:
+        frame["kickoff_iso"] = "2026-11-28T21:20:00Z"
+        pd.DataFrame([{
+            "sport": "ncaaf", "game_id": "cfb-juice", "kickoff_iso": kickoff,
+            "frozen_at_utc": "2026-11-28T21:15:05Z",
+        }]).to_csv(tmp_path / "live_recent.csv", index=False)
+    board = update_favorite_tracking(frame, tmp_path, as_of=at)
+    assert not is_favorite(board)
+    assert "after kickoff handoff" in board.iloc[0].favorite_reason
+    assert not (tmp_path / "red_fox_favorite_tracking.csv").exists()
+    assert not (tmp_path / "red_fox_favorite_freeze_candidates.csv").exists()
+
+
+def test_cfb_kickoff_handoff_preserves_the_verified_pregame_candidate(tmp_path):
+    files = ["red_fox_favorite_tracking.csv", "red_fox_favorite_freeze_candidates.csv",
+             "red_fox_favorite_shadow.csv"]
+    for at in ("2026-11-28T19:00:00Z", "2026-11-28T19:10:00Z"):
+        board = update_favorite_tracking(cfb_whipsaw_juice_capture(at, price=-105, short_hold=False),
+                                         tmp_path, as_of=at)
+    assert is_favorite(board)
+    saved = {name: (tmp_path / name).read_bytes() for name in files}
+    at = "2026-11-28T21:16:00Z"
+    board = update_favorite_tracking(cfb_whipsaw_juice_capture(at, money=62), tmp_path, as_of=at)
+    assert is_favorite(board)
+    assert board.iloc[0].favorite_review_state == "locked_at_start"
+    assert all((tmp_path / name).read_bytes() == saved[name] for name in files)
+
+
 def test_owner_override_publishes_only_san_jose_state_spread(tmp_path: Path):
     candidate = side(
         "San Jose State +2.5", "+2.5 (-102)", open_line="+3 (-115)",
