@@ -126,7 +126,9 @@ def test_live_recent_controls_and_sort_modes_use_frozen_canonical_state():
     assert "Math.min(...gameRows.map(boardRank))" in BOARD
     assert "function frozenFavoriteRank(row)" in BOARD
     assert "favorite_final_market_rank" in BOARD
-    assert "Math.min(...favorites.map(frozenFavoriteRank))" in BOARD
+    assert 'id="live-sort"' in BOARD
+    assert '<option value="FAVORITES">Red Fox Favorites &amp; Time</option><option value="STATUS_TIME">' in BOARD
+    assert "Number(b.hasFavorite)-Number(a.hasFavorite)||b.kickoff-a.kickoff" in BOARD
 
 
 def test_live_recent_cards_highlight_only_persisted_favorite_market_and_saved_state():
@@ -145,7 +147,7 @@ def test_live_recent_cards_highlight_only_persisted_favorite_market_and_saved_st
 
 
 def test_progressive_render_keeps_full_inventory_for_filtering_and_sorting():
-    assert "let liveRecentSport='ALL', liveRecentStatus='ALL', liveRecentSort='STATUS_TIME', liveRecentVisible=18" in BOARD
+    assert "let liveRecentSport='ALL', liveRecentStatus='ALL', liveRecentSort='FAVORITES', liveRecentVisible=18" in BOARD
     assert "const visible=games.slice(0,liveRecentVisible)" in BOARD
     assert "function showMoreLiveRecent(){ liveRecentVisible+=18; renderLiveRecent(); }" in BOARD
     assert "filteredLiveRecentGames(rows=allLiveRecent)" in BOARD
@@ -164,6 +166,7 @@ def test_live_recent_count_loads_on_board_startup_and_updates_both_badges():
 def test_live_score_refresh_rebuilds_when_favorite_classification_changes():
     refresh = BOARD[BOARD.index("async function refreshLiveRecentScores()"):BOARD.index("function liveMarketSections(rows)")]
     assert "const scoreFields=['score_away','score_home','score_status','score_state'" in refresh
+    assert "previous.kickoff!==game.kickoff" in refresh
     assert "score.textContent=liveScoreText(game.first)" in refresh
     assert "status.textContent=liveDisplayStatus(game.first)" in refresh
     assert "frozenLiveRecord" not in refresh

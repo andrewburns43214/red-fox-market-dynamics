@@ -2098,7 +2098,7 @@ body{padding-left:280px;background:#faf9f6}.topbar,.tabs,.metricbar{display:none
     </div>
   </div>
 
-  <div class="tab-content" id="tab-live-recent"><div class="live-recent"><div class="live-recent-inner"><div class="live-recent-head"><h2>Live &amp; Recent</h2><p>Live score and the final pregame market record.</p></div><div class="live-recent-controls" aria-label="Live and recent controls"><div class="live-control-row"><span class="live-control-label">Sport</span><div class="live-control-group" id="live-sport-filters" role="group" aria-label="Filter by sport"><button type="button" class="schip on" aria-pressed="true" onclick="setLiveRecentSport('ALL',this)">All</button></div></div><div class="live-control-row live-control-row-secondary"><div class="live-control-group" id="live-status-filters" role="group" aria-label="Filter by game status"><button type="button" class="schip on" aria-pressed="true" onclick="setLiveRecentStatus('ALL',this)">All</button><button type="button" class="schip" aria-pressed="false" onclick="setLiveRecentStatus('LIVE',this)">Live</button><button type="button" class="schip" aria-pressed="false" onclick="setLiveRecentStatus('RECENT',this)">Recent</button></div><label class="live-sort-control"><span>Sort</span><select id="live-sort" onchange="setLiveRecentSort(this.value)" aria-label="Sort Live and Recent games"><option value="STATUS_TIME">Status &amp; Time</option><option value="FAVORITES">Red Fox Favorites</option><option value="RANK">Pregame Market Read Rank</option><option value="SAVED">Saved First</option></select></label></div></div><div class="live-recent-grid" id="live-recent-grid"><div class="live-empty">Choose Live &amp; Recent to load game context.</div></div></div></div></div>
+  <div class="tab-content" id="tab-live-recent"><div class="live-recent"><div class="live-recent-inner"><div class="live-recent-head"><h2>Live &amp; Recent</h2><p>Live score and the final pregame market record.</p></div><div class="live-recent-controls" aria-label="Live and recent controls"><div class="live-control-row"><span class="live-control-label">Sport</span><div class="live-control-group" id="live-sport-filters" role="group" aria-label="Filter by sport"><button type="button" class="schip on" aria-pressed="true" onclick="setLiveRecentSport('ALL',this)">All</button></div></div><div class="live-control-row live-control-row-secondary"><div class="live-control-group" id="live-status-filters" role="group" aria-label="Filter by game status"><button type="button" class="schip on" aria-pressed="true" onclick="setLiveRecentStatus('ALL',this)">All</button><button type="button" class="schip" aria-pressed="false" onclick="setLiveRecentStatus('LIVE',this)">Live</button><button type="button" class="schip" aria-pressed="false" onclick="setLiveRecentStatus('RECENT',this)">Recent</button></div><label class="live-sort-control"><span>Sort</span><select id="live-sort" onchange="setLiveRecentSort(this.value)" aria-label="Sort Live and Recent games"><option value="FAVORITES">Red Fox Favorites &amp; Time</option><option value="STATUS_TIME">Status &amp; Time</option><option value="RANK">Pregame Market Read Rank</option><option value="SAVED">Saved First</option></select></label></div></div><div class="live-recent-grid" id="live-recent-grid"><div class="live-empty">Choose Live &amp; Recent to load game context.</div></div></div></div></div>
 
   <!-- PERFORMANCE -->
   <div class="tab-content" id="tab-perf">
@@ -2385,7 +2385,7 @@ const MOCK_LEDGER = [
 let allDash=[], allLedger=[], allEvents=[], allResults=[], allKPI=[], allLiveRecent=[];
 let publicationCoverage=null;
 let favoritePerformance=null;
-let liveRecentSport='ALL', liveRecentStatus='ALL', liveRecentSort='STATUS_TIME', liveRecentVisible=18;
+let liveRecentSport='ALL', liveRecentStatus='ALL', liveRecentSort='FAVORITES', liveRecentVisible=18;
 let _liveRecentLoaded=false, _liveRecentLoading=null, _liveRecentObserver=null;
 let sport='ALL', market='ALL', filter='all', tabId='board';
 const boardFilterKey='redfox-market-board-filters-v1';
@@ -3166,7 +3166,7 @@ function groupLiveRecentRows(rows){
     const first=gameRows[0]||{}, kickoff=liveTimestamp(first.kickoff_iso,first._game_time);
     const favorites=gameRows.filter(isRedFoxFavorite);
     const favoriteMarkets=[...new Set(favorites.map(row=>String(row.market_display||'').toUpperCase()).filter(Boolean))].sort((a,b)=>marketPresentationRank(a)-marketPresentationRank(b));
-    return {key,rows:gameRows,first,kickoff,completed:liveTimestamp(first.score_completed_at_utc,first.kickoff_iso),bestRank:Math.min(...gameRows.map(boardRank)),hasFavorite:favorites.length>0,bestFavoriteRank:favorites.length?Math.min(...favorites.map(frozenFavoriteRank)):999999,favoriteMarkets,saved:gameSaved({rows:gameRows}),label:String(first.game||'')};
+    return {key,rows:gameRows,first,kickoff,completed:liveTimestamp(first.score_completed_at_utc,first.kickoff_iso),bestRank:Math.min(...gameRows.map(boardRank)),hasFavorite:favorites.length>0,favoriteMarkets,saved:gameSaved({rows:gameRows}),label:String(first.game||'')};
   });
 }
 function filteredLiveRecentGames(rows=allLiveRecent){
@@ -3178,7 +3178,7 @@ function filteredLiveRecentGames(rows=allLiveRecent){
 }
 function sortLiveRecentGames(games){
   return games.sort((a,b)=>{
-    if(liveRecentSort==='FAVORITES') return Number(b.hasFavorite)-Number(a.hasFavorite)||a.bestFavoriteRank-b.bestFavoriteRank||liveStatusTimeCompare(a,b);
+    if(liveRecentSort==='FAVORITES') return Number(b.hasFavorite)-Number(a.hasFavorite)||b.kickoff-a.kickoff||a.label.localeCompare(b.label);
     if(liveRecentSort==='RANK') return a.bestRank-b.bestRank||liveStatusTimeCompare(a,b);
     if(liveRecentSort==='SAVED') return Number(b.saved)-Number(a.saved)||liveStatusTimeCompare(a,b);
     return liveStatusTimeCompare(a,b);
@@ -3244,6 +3244,7 @@ function liveGameCard(game){
 }
 function renderLiveRecent(){
   const grid=document.getElementById('live-recent-grid'); if(!grid)return;
+  document.getElementById('live-sort').value=liveRecentSort;
   renderLiveRecentSports();
   const games=sortLiveRecentGames(filteredLiveRecentGames());
   updateLiveRecentBadges(groupLiveRecentRows(allLiveRecent).length);
@@ -3267,15 +3268,17 @@ async function refreshLiveRecentScores(){
   if(!_liveRecentLoaded||tabId!=='live-recent')return;
   const rows=await loadCSV(LIVE_RECENT_URL)||[], oldGames=groupLiveRecentRows(allLiveRecent), newGames=groupLiveRecentRows(rows);
   const oldKeys=oldGames.map(game=>game.key).join('\n'),newKeys=newGames.map(game=>game.key).join('\n');
-  const oldStates=new Map(oldGames.map(game=>[game.key,liveState(game)]));
+  const oldGamesByKey=new Map(oldGames.map(game=>[game.key,game]));
   const favoriteSignature=game=>JSON.stringify(game.rows.map(row=>[
     row.market_display,row.red_fox_favorite,row.favorite_side,row.favorite_state,
     row.favorite_final_market_rank,row.supported_side,row.market_sides,row.classification_correction
   ]));
   const oldFavoriteSignatures=new Map(oldGames.map(game=>[game.key,favoriteSignature(game)]));
-  const structural=oldKeys!==newKeys||newGames.some(game=>
-    oldStates.get(game.key)!==liveState(game)||oldFavoriteSignatures.get(game.key)!==favoriteSignature(game)
-  );
+  const structural=oldKeys!==newKeys||newGames.some(game=>{
+    const previous=oldGamesByKey.get(game.key);
+    return previous.kickoff!==game.kickoff||liveState(previous)!==liveState(game)
+      ||oldFavoriteSignatures.get(game.key)!==favoriteSignature(game);
+  });
   const scores=new Map(newGames.map(game=>[game.key,game.first]));
   const scoreFields=['score_away','score_home','score_status','score_state','score_match_state','score_provider','score_provider_event_id','score_updated_at_utc','score_completed_at_utc'];
   allLiveRecent.forEach(row=>{const latest=scores.get(liveGameKey(row));if(latest)scoreFields.forEach(field=>{row[field]=latest[field]||'';});});
