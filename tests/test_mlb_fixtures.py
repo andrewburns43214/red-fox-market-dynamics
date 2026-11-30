@@ -69,6 +69,33 @@ def test_verified_empty_schedule_is_distinct_from_unavailable_fixture_feed(tmp_p
     assert collector.schedule_window(date(2026, 11, 10), date(2026, 11, 26)) == {'totalGames': 0, 'dates': []}
 
 
+def test_reuse_quiet_window_without_refreshing_its_observation_clock(tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc)
+    checked = now - timedelta(minutes=3)
+    current_day = now.astimezone(collector.NEW_YORK).date()
+    directory = tmp_path / CONTEXT_DIR
+    directory.mkdir()
+    cache = directory / 'latest.json'
+    payload = dict(observed_at=checked.isoformat(), schedule_status='no_games_scheduled', games={},
+                   schedule_window=[str(current_day - timedelta(days=15)), str(current_day + timedelta(days=1))])
+    cache.write_text(json.dumps(payload), encoding='utf-8')
+    attempts = []
+
+    def schedule(start, end):
+        attempts.append((start, end))
+        raise http_error(406)
+
+    monkeypatch.setattr(collector, 'schedule_window', schedule)
+    collector.collect(tmp_path, now)
+    assert not attempts
+    assert json.loads(cache.read_text(encoding='utf-8')) == payload
+
+    with pytest.raises(requests.HTTPError):
+        collector.collect(tmp_path, checked + collector.EMPTY_WINDOW_RECHECK)
+    assert len(attempts) == 1
+    assert json.loads(cache.read_text(encoding='utf-8')) == payload
+
+
 def test_optional_pitcher_access_failure_does_not_block_fixture_cache(tmp_path, monkeypatch):
     now = datetime.now(timezone.utc)
     raw = fixture(123, (now + timedelta(minutes=5)).isoformat(), detail='Scheduled')

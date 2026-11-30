@@ -13,9 +13,8 @@ CPUQuota=12%
 IOSchedulingClass=idle
 IOWeight=5
 MemoryMax=175M
-# Full historical coverage can take over a minute at the existing CPU cap.
-# The publisher lock is checked throughout collection and market processing.
-TimeoutStartSec=90
+# Bound the low-priority build even when an overdue profile spans a publication.
+TimeoutStartSec=180
 UMask=0022
 ProtectSystem=strict
 ProtectHome=true
@@ -25,5 +24,4 @@ NoNewPrivileges=true
 # Keep the archive database itself read-only inside the service namespace.
 ReadWritePaths=/var/lib/redfox-team-intelligence /var/lib/redfox-history/private
 ReadOnlyPaths=/var/lib/redfox-history/private/history.sqlite3
-ExecCondition=/usr/bin/flock -sn /var/lock/redfox_run.lock /usr/bin/true
 ExecStart=/opt/red-fox-market-dynamics/.venv/bin/python team_intelligence.py

@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from contextlib import closing
 import csv
 from datetime import datetime, timedelta, timezone
 import gzip
@@ -29,6 +30,8 @@ SPORTS = ("nfl", "ncaaf", "nba", "ncaab", "mlb", "nhl", "ufc")
 MARKETS = ("SPREAD", "MONEYLINE", "TOTAL")
 CLOSING_ATS_REVISION = 1
 MARKET_HISTORY_REVISION = 1
+PROFILE_REFRESH_AGE = timedelta(hours=2)
+PROFILE_PRIORITY_AGE = timedelta(hours=3)
 NFL_URL = "https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv"
 ET = ZoneInfo("America/New_York")
 TOKEN = re.compile(r"[A-Za-z0-9_.%+-]{1,90}\Z")
@@ -378,7 +381,8 @@ def favorites(root, sport):
     return result
 
 
-def build(root, db, sport, external, now, guard, source_state, permit_network):
+def build(root, db, sport, external, now, guard, source_state, permit_network, *, source_slot=None):
+    source_slot = guard if source_slot is None else source_slot
     rows = published_rows(root, sport)
     catalog, invalid = {}, set()
     for row in db.execute("SELECT event_id,matchup,scheduled_at FROM fixtures WHERE sport=?", (sport,)):
@@ -443,20 +447,20 @@ def build(root, db, sport, external, now, guard, source_state, permit_network):
     sporting = {}
     independent_games, baseball_games = [], []
     if sport == "nfl":
-        sporting = nfl_profile_context(source_state, catalog, games, external, now, guard, permit_network)
+        sporting = nfl_profile_context(source_state, catalog, games, external, now, source_slot, permit_network)
     elif sport == "ncaaf":
-        sporting = cfb_profile_context(source_state, catalog, now, guard, permit_network)
+        sporting = cfb_profile_context(source_state, catalog, now, source_slot, permit_network)
     elif sport == "mlb":
-        sporting = baseball_profile_context(source_state, now, guard, permit_network, market_history=baseball_games)
+        sporting = baseball_profile_context(source_state, now, source_slot, permit_network, market_history=baseball_games)
     elif sport == "ufc":
         receipts = [outcome["_receipt"][1] for outcome in known.values() if "_receipt" in outcome]
-        sporting = ufc_profile_context(source_state, receipts, catalog, guard, permit_network)
+        sporting = ufc_profile_context(source_state, receipts, catalog, source_slot, permit_network)
     if guard():
         archived_markets = {
             match_key(match): set(match.get("quotes", {})) | set(match.get("history_quotes", {}))
             for match in games.values()
         } if sport == "nhl" else None
-        sporting.update(independent_context(source_state, catalog, sport, now, guard, permit_network,
+        sporting.update(independent_context(source_state, catalog, sport, now, source_slot, permit_network,
                                            market_history=independent_games, archived_markets=archived_markets))
     history = merge_market_history(
         (match for match in games.values() if match.get("vendor") not in invalid),
@@ -490,6 +494,15 @@ def build(root, db, sport, external, now, guard, source_state, permit_network):
                                  history_added=len(history["games"]), history_reference=len(history["quotes"])))
 
 
+def overdue_profile(status, now, output):
+    """Prioritize missing profiles and the oldest snapshots near their stale limit."""
+    cutoff = utc(now - PROFILE_PRIORITY_AGE)
+    checked = {sport: status.get(sport, {}).get("checked", "") for sport in SPORTS}
+    overdue = [sport for sport, observed in checked.items()
+               if observed <= cutoff or not (output / f"{sport}.json").is_file()]
+    return min(overdue, key=checked.get, default=None)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("/opt/red-fox-market-dynamics"))
@@ -501,10 +514,7 @@ def main():
     parser.add_argument("--bootstrap", action="store_true", help="Build on a separate host or isolated backup")
     parser.add_argument("--no-network", action="store_true")
     args = parser.parse_args()
-    guard = (lambda: True) if args.bootstrap else (lambda: slot(args.publisher_lock))
-    if not guard():
-        print('{"deferred":"publisher priority"}', flush=True)
-        return
+    source_slot = (lambda: True) if args.bootstrap else (lambda: slot(args.publisher_lock))
     args.output.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     if shutil.disk_usage(args.output.parent).free < FREE_DISK_RESERVE:
         print('{"deferred":"protected disk reserve"}', flush=True)
@@ -534,13 +544,21 @@ def main():
                                    sport not in new_credentials, sport not in needs_ats_metadata,
                                    attempts.get(sport, "") if sport in needs_market_history else "",
                                    status.get(sport, {}).get("checked", "")))
-    targets = order if args.bootstrap else order[:1]
-    if (not args.bootstrap and not args.sport and targets[0] not in due
-            and status.get(targets[0],{}).get("checked","") > utc(clock()-timedelta(hours=2))):
+    now = clock()
+    overdue = overdue_profile(status, now, args.output) if not args.bootstrap and not args.sport else None
+    if not overdue and not source_slot():
+        print('{"deferred":"publisher priority"}', flush=True)
+        return
+    targets = order if args.bootstrap else [overdue or order[0]]
+    if (not overdue and not args.bootstrap and not args.sport and targets[0] not in due
+            and status.get(targets[0], {}).get("checked", "") > utc(now - PROFILE_REFRESH_AGE)):
         print('{"deferred":"team profiles current"}', flush=True)
         return
-    now = utc(clock())
-    with sqlite3.connect(args.archive.resolve().as_uri()+"?mode=ro",uri=True,timeout=1) as db:
+    # The overdue path uses the same low-priority, read-only archive inputs.
+    # Every external request still uses the publication slot check.
+    guard = (lambda: True) if overdue else source_slot
+    now = utc(now)
+    with closing(sqlite3.connect(args.archive.resolve().as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=ON")
         for sport in targets:
@@ -553,17 +571,19 @@ def main():
                 atomic(attempt_path, attempts)
             started = time.monotonic()
             try:
-                ext = nfl_schedule(args.state, 5, not args.no_network) if sport == "nfl" else {}
+                ext = nfl_schedule(args.state, 5, not args.no_network and source_slot()) if sport == "nfl" else {}
                 if not guard():
                     break
-                profile = build(args.root, db, sport, ext, now, guard, args.state, not args.no_network)
+                profile = build(args.root, db, sport, ext, now, guard, args.state, not args.no_network,
+                                source_slot=source_slot)
                 if not guard():
                     break
                 if profile["diagnostics"]["fixtures"] == 0:
                     raise ValueError("empty fixture inventory")
                 atomic(args.output / (sport+".json"),profile)
                 status[sport] = profile["diagnostics"] | {
-                    "checked": now, "source_error": ext.get("error", ""), "source_at": ext.get("source_at"),
+                    "checked": now, "refresh_mode": "overdue" if overdue else "normal",
+                    "source_error": ext.get("error", ""), "source_at": ext.get("source_at"),
                     "bytes": (args.output / (sport+".json")).stat().st_size,
                     "seconds": round(time.monotonic() - started, 2),
                     "sporting": {name: {field:value[field] for field in

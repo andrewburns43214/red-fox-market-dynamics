@@ -11,6 +11,7 @@ from mlb_fixtures import CONTEXT_DIR, CONTEXT_MAX_AGE, NEW_YORK, last_source_fai
 
 
 BASE = 'https://statsapi.mlb.com/api'
+EMPTY_WINDOW_RECHECK = timedelta(minutes=10)
 GAME_TYPES = {'R', 'F', 'D', 'L', 'W', 'C'}
 SCHEDULE_FIELDS = ('dates,games,gamePk,gameType,gameDate,officialDate,status,abstractGameState,detailedState,'
                    'startTimeTBD,doubleHeader,gameNumber,scheduledInnings,resumeDate,resumedFrom,resumedFromDate,'
@@ -157,6 +158,20 @@ def collect(data_dir, now):
     start, end = current_day - timedelta(days=15), current_day + timedelta(days=1)
     directory.mkdir(parents=True, exist_ok=True)
     try:
+        prior_sample = json.loads((directory / 'latest.json').read_text(encoding='utf-8'))
+        previous = prior_sample['games']
+        failure_at = timestamp(last_source_failure(directory).get('at'))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        prior_sample, previous, failure_at = {}, {}, None
+    window = [start.isoformat(), end.isoformat()]
+    prior_at = timestamp(prior_sample.get('observed_at'))
+    if (prior_sample.get('schedule_status') == 'no_games_scheduled' and previous == {}
+            and prior_sample.get('schedule_window') == window and prior_at
+            and timedelta(0) <= now - prior_at < EMPTY_WINDOW_RECHECK
+            and (failure_at is None or failure_at < prior_at)):
+        print('[mlb-context] using recent verified empty schedule window', flush=True)
+        return
+    try:
         raw = schedule_window(start, end)
         records = [row for day in raw['dates'] for row in day['games'] if row.get('gameType') in GAME_TYPES]
     except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -168,12 +183,6 @@ def collect(data_dir, now):
             http_status=error.response.status_code if isinstance(error, requests.HTTPError) and error.response is not None else None,
         ))
         raise
-    try:
-        prior_sample = json.loads((directory / 'latest.json').read_text(encoding='utf-8'))
-        previous = prior_sample['games']
-        failure_at = timestamp(last_source_failure(directory).get('at'))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        prior_sample, previous, failure_at = {}, {}, None
     games = {}
     conflicts = set()
     invalid = 0
@@ -210,7 +219,6 @@ def collect(data_dir, now):
 
     observed = datetime.now(timezone.utc)
     observed_at = observed.isoformat()
-    prior_at = timestamp(prior_sample.get('observed_at'))
     recent_population = any(game['official_date'] >= current_day.isoformat() and game['state'] in {'pre', 'in', 'post'}
                             for game in games.values())
     continuing = (prior_at and timedelta(0) < observed - prior_at <= CONTEXT_MAX_AGE
@@ -220,6 +228,7 @@ def collect(data_dir, now):
         populated_streak = 0
     schedule_status = 'invalid_fixture_details' if conflicts or invalid else ('fixtures_available' if games else 'no_games_scheduled')
     payload = dict(observed_at=observed_at, source='MLB Stats API', schedule_status=schedule_status,
+                   schedule_window=window,
                    populated_streak=populated_streak, pitchers_enabled=pitchers_enabled, games=games)
     path = directory / 'latest.json'
     # Publish essential identity/final scores before trying the optional feed.

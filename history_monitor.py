@@ -139,7 +139,10 @@ def alerts(root, private, state, now, free):
         failed_sources = []
         for status in coverage.values():
             for name, source in status.get("sporting", {}).items():
-                if source.get("error") and (not source.get("at") or
+                problem = source.get("error")
+                if problem in {"no current market matchups", "no upcoming market matchups"}:
+                    continue
+                if problem and (not source.get("at") or
                         now - datetime.fromisoformat(source["at"]).timestamp() > 72 * 3600):
                     failed_sources.append(name.replace("_"," "))
         if failed_sources:

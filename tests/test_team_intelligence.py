@@ -1,16 +1,63 @@
 import csv
+from datetime import timedelta
 import json
 import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from history_blocks import encode
+import team_intelligence
 from team_sport_context import (
     cfb_elo, cfb_profile_context, fighter_identities, nfl_availability, nfl_efficiency,
     nfl_profile_context, wikidata_fighters,
 )
 from team_intelligence import clock, graded_quotes, identities, nfl_game, nfl_merge, published_rows, season, valid_outcomes
+
+
+class ProfileSchedulingTest(unittest.TestCase):
+    def test_overdue_build_can_finish_while_publisher_owns_the_slot(self):
+        now = clock()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "public"
+            output.mkdir()
+            archive = root / "archive.sqlite"
+            sqlite3.connect(archive).close()
+            status = {}
+            for sport in team_intelligence.SPORTS:
+                age = timedelta(hours=4) if sport == "ncaaf" else timedelta(minutes=30)
+                status[sport] = {
+                    "checked": team_intelligence.utc(now - age),
+                    "closing_ats_revision": team_intelligence.CLOSING_ATS_REVISION,
+                    "market_history_revision": team_intelligence.MARKET_HISTORY_REVISION,
+                }
+                (output / f"{sport}.json").write_text("{}", encoding="utf-8")
+            status_path = output / "status.json"
+            status_path.write_text(json.dumps({"sports": status}), encoding="utf-8")
+            args = ["team_intelligence.py", "--archive", str(archive), "--output", str(output),
+                    "--state", str(root / "state")]
+
+            def build_profile(root, db, sport, external, now, guard, state, network, *, source_slot):
+                self.assertEqual(sport, "ncaaf")
+                self.assertTrue(guard())
+                self.assertFalse(source_slot())
+                self.assertTrue(network)
+                self.assertEqual(db.execute("PRAGMA query_only").fetchone()[0], 1)
+                return {"diagnostics": {"fixtures": 1}, "sporting": {}}
+
+            with (patch("sys.argv", args), patch.object(team_intelligence, "clock", return_value=now),
+                  patch.object(team_intelligence, "slot", return_value=False),
+                  patch.object(team_intelligence, "FREE_DISK_RESERVE", 0),
+                  patch.object(team_intelligence, "updated_credentials", return_value=set()),
+                  patch.object(team_intelligence, "build", side_effect=build_profile) as build):
+                team_intelligence.main()
+                team_intelligence.main()
+
+            self.assertEqual(build.call_count, 1)
+            updated = json.loads(status_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated["sports"]["ncaaf"]["refresh_mode"], "overdue")
 
 
 class SportingDataTest(unittest.TestCase):
