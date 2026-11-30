@@ -147,6 +147,8 @@ SCOREBOARD_TEAM_ALIASES = {
     "ny mets": "new york mets",
     "ny yankees": "new york yankees",
     # Score-feed-only college identities observed in the live inventory.
+    "central connecticut": "central connecticut state",
+    "ccsu": "central connecticut state",
     "mississippi valley": "mississippi valley st",
     "mvsu": "mississippi valley st",
     "southern university": "southern",

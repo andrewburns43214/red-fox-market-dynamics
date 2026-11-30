@@ -56,6 +56,15 @@ def test_provider_location_and_abbreviation_keys_cover_verified_cfb_mismatches()
         assert live.game_key(game, "ncaaf") in live.provider_game_keys(away, home, "ncaaf")
 
 
+
+def test_central_connecticut_scoreboard_identity_matches_sportsbook_school_name():
+    away = {"displayName": "Central Connecticut Blue Devils", "location": "Central Connecticut",
+            "shortDisplayName": "Central Connecticut", "abbreviation": "CCSU"}
+    home = {"displayName": "Fairfield Stags", "location": "Fairfield", "abbreviation": "FAIR"}
+    key = live.game_key("Central Connecticut State @ Fairfield", "ncaab")
+    assert key in live.provider_game_keys(away, home, "ncaab")
+
+
 def test_app_state_provider_brand_matches_appalachian_state_board_identity():
     away = {
         "displayName": "App State Mountaineers",
