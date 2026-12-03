@@ -13,6 +13,7 @@ import re
 import pandas as pd
 import requests
 from anomaly_board import quote_change
+from live_score_fallback import DISPLAY_SCORE_PROVIDERS, fetch_display_scores
 from mlb_fixtures import match_fixture, read_context, score_payload
 from red_fox_favorite import (
     FAVORITE_COLUMNS,
@@ -228,7 +229,9 @@ def fetch_scoreboard(sport: str, now: datetime, *, dates=None, timeout=12) -> tu
             events = response.json().get("events", [])
             fetched = True
         except Exception as error:
-            print(f"[live-recent] {sport} scoreboard unavailable: {type(error).__name__}")
+            status = getattr(getattr(error, "response", None), "status_code", None)
+            reason = f"HTTP {status}" if status is not None else type(error).__name__
+            print(f"[live-recent] {sport} scoreboard unavailable: {reason}")
             continue
         for event in events:
             event_id = str(event.get("id", ""))
@@ -303,6 +306,31 @@ def exact_scores(scores, row):
     sport = row["sport"]
     key = game_key(row["game"], sport)
     return scores.get(key) or scores.get("neutral:" + key) or scores.get(signature_game_key(row["game"], sport), [])
+
+
+def index_display_scores(games, sport, now):
+    key_for = signature_game_key if sport == "nhl" else game_key
+    scores = {}
+    for away, home, item in games:
+        when = pd.to_datetime(item["event_time"], errors="coerce", utc=True)
+        if pd.isna(when) or when > now:
+            continue
+        away_names = away if isinstance(away, tuple) else (away,)
+        home_names = home if isinstance(home, tuple) else (home,)
+        for away_name in filter(None, away_names):
+            for home_name in filter(None, home_names):
+                key = key_for(f"{away_name} @ {home_name}", sport)
+                scores.setdefault(key, {})[item["score_provider_event_id"]] = (when, item)
+    return scores
+
+
+def match_display_score(scores, sport, matchup, kickoff):
+    key_for = signature_game_key if sport == "nhl" else game_key
+    candidates = [
+        item for when, item in scores.get(key_for(matchup, sport), {}).values()
+        if abs(when - kickoff) <= pd.Timedelta(minutes=60)
+    ]
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def read_csv_or_empty(path: Path) -> pd.DataFrame:
@@ -1044,7 +1072,14 @@ def main(scores_only: bool = False) -> None:
     if scores_only:
         for sport, indices in live.groupby("sport").groups.items():
             sport_key = str(sport).lower()
-            scores, provider_state = fetch_scoreboard(sport_key, now)
+            fallback_supported = sport_key in DISPLAY_SCORE_PROVIDERS
+            if fallback_supported:
+                dates = sorted(kickoff_parsed.loc[indices].dt.tz_convert("America/New_York").dt.date.dropna().unique())
+                scores, provider_state = fetch_scoreboard(sport_key, now, dates=dates, timeout=4)
+            else:
+                scores, provider_state = fetch_scoreboard(sport_key, now)
+            display_scores = None
+            display_available = False
             for index in indices:
                 matchup = live.at[index, "game"]
                 kickoff = pd.to_datetime(live.at[index, "kickoff_iso"], errors="coerce", utc=True)
@@ -1057,6 +1092,16 @@ def main(scores_only: bool = False) -> None:
                     continue
                 is_manual = row.get("favorite_origin") == "manual"
                 score = manual_score(row, scores, DATA, now) if is_manual else match_live_score(scores, sport_key, matchup, kickoff)
+                if fallback_supported and (score is None or score.get("score_state") == "pre"):
+                    if row.get("score_state") == "post" and row.get("score_provider") == "espn":
+                        continue
+                    if display_scores is None:
+                        games, display_available = fetch_display_scores(sport_key, [day.isoformat() for day in dates])
+                        display_scores = index_display_scores(games, sport_key, now)
+                    score = match_display_score(display_scores, sport_key, matchup, kickoff)
+                    if score is None and row.get("score_provider") == DISPLAY_SCORE_PROVIDERS[sport_key]:
+                        live.at[index, "score_match_state"] = "unmatched" if display_available else "provider_unavailable"
+                        continue
                 if score:
                     previous_state = _text(live.at[index, "score_state"] if "score_state" in live else "").lower()
                     for column, value in score.items():
@@ -1068,12 +1113,12 @@ def main(scores_only: bool = False) -> None:
                     if str(score.get("score_state", "")).lower() == "post" and previous_state != "post":
                         live.at[index, "score_completed_at_utc"] = now.isoformat()
                 else:
-                    if provider_state == "available" or sport_key == "mlb":
+                    if provider_state == "available" or display_available or sport_key == "mlb":
                         live.at[index, "score_away"] = "-"
                         live.at[index, "score_home"] = "-"
                         live.at[index, "score_status"] = "Live score unavailable"
                         live.at[index, "score_state"] = "unknown"
-                        live.at[index, "score_match_state"] = "unmatched" if provider_state == "available" else "provider_unavailable"
+                        live.at[index, "score_match_state"] = "unmatched" if provider_state == "available" or display_available else "provider_unavailable"
                         if sport_key == "mlb":
                             for column in ("score_provider", "score_provider_event_id", "score_completed_at_utc", "score_updated_at_utc", "event_time"):
                                 live.at[index, column] = ""

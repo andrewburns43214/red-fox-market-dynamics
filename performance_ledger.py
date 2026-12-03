@@ -854,6 +854,12 @@ def _scores_from_frozen(frozen: pd.DataFrame) -> pd.DataFrame:
     if frozen.empty or "score_state" not in frozen:
         return pd.DataFrame()
     final = frozen[frozen["score_state"].astype(str).str.lower().eq("post")].copy()
+    if "score_provider" in final and "sport" in final:
+        from live_score_fallback import DISPLAY_SCORE_PROVIDERS
+
+        # Alternate display scores are not authorized settlement evidence.
+        display_source = final["sport"].str.lower().map(DISPLAY_SCORE_PROVIDERS)
+        final = final[~final["score_provider"].eq(display_source)]
     if "favorite_origin" in final:
         final = final.assign(_manual_score=final["favorite_origin"].eq("manual")).sort_values("_manual_score", kind="stable")
     records = []
