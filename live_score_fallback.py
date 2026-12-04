@@ -1,13 +1,16 @@
 """Independent score sources for the Live & Recent display."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 
 import requests
 
 
-DISPLAY_SCORE_PROVIDERS = {"nba": "balldontlie", "nhl": "nhl", "ncaab": "ncaa"}
+DISPLAY_SCORE_PROVIDERS = {
+    "nba": "balldontlie", "nfl": "balldontlie_nfl", "nhl": "nhl",
+    "ncaab": "ncaa", "ncaaf": "ncaa",
+}
 BALLDONTLIE_CREDENTIAL = Path("/etc/redfox-team-intelligence/credentials/balldontlie")
 NCAA_SCOREBOARD_HASH = "4bcb5e6432fa9da365c0c19af01b1f9015cc7eb5c21e7af2dba308784a166df7"
 NCAA_TEAM_NAMES = {
@@ -16,11 +19,18 @@ NCAA_TEAM_NAMES = {
     "col-of-charleston": "Charleston",
     "eastern-ill": "Eastern Illinois",
     "eastern-ky": "Eastern Kentucky",
+    "eastern-wash": "Eastern Washington",
     "fla-atlantic": "Florida Atlantic",
     "ga-southern": "Georgia Southern",
     "northern-ky": "Northern Kentucky",
+    "northern-ariz": "Northern Arizona",
+    "northern-colo": "Northern Colorado",
+    "northern-ill": "Northern Illinois",
+    "southern-ill": "Southern Illinois",
     "south-fla": "South Florida",
     "umes": "MD Eastern Shore",
+    "utrgv": "UT Rio Grande Valley",
+    "western-ill": "Western Illinois",
     "western-mich": "Western Michigan",
 }
 
@@ -37,7 +47,7 @@ def _json(url, **kwargs):
 def _game(provider, event_id, start, state, status, away, home):
     if not event_id or not start or type(away) is not int or type(home) is not int:
         return None
-    if min(away, home) < 0 or (state == "post" and away == home):
+    if min(away, home) < 0 or (state == "post" and away == home and provider != "balldontlie_nfl"):
         return None
     return {
         "score_provider": provider, "score_provider_event_id": str(event_id),
@@ -46,24 +56,35 @@ def _game(provider, event_id, start, state, status, away, home):
     }
 
 
-def _nba(dates):
+def _balldontlie(sport, dates):
     token = BALLDONTLIE_CREDENTIAL.read_text(encoding="utf-8").strip()
     if not token:
-        raise ValueError("Missing NBA scoreboard credential")
-    data = _json("https://api.balldontlie.io/nba/v1/games",
+        raise ValueError("Missing scoreboard credential")
+    if sport == "nfl":
+        # NFL's date filter keys by UTC, including the following date for ET night games.
+        dates = sorted(set(dates) | {(date.fromisoformat(day) + timedelta(days=1)).isoformat() for day in dates})
+    data = _json(f"https://api.balldontlie.io/{sport}/v1/games",
                  params={"dates[]": dates, "per_page": 100},
                  headers={"Authorization": token})["data"]
     for game in data:
         status = str(game.get("status") or "")
-        clock = str(game.get("time") or "")
-        if status.startswith("Final"):
+        if sport == "nfl":
+            phase = game.get("status_state")
+            if phase == "final":
+                state, status = "post", "Final"
+            elif phase == "in_progress":
+                state, status = "in", status or "In progress"
+            else:
+                continue
+        elif status.startswith("Final"):
             state = "post"
         elif (game.get("period") or 0) > 0 and ("Qtr" in status or "OT" in status or status == "Halftime"):
             state = "in"
-            status = clock or status
+            status = str(game.get("time") or status)
         else:
             continue
-        quote = _game("balldontlie", game.get("id"), game.get("datetime"), state, status,
+        start = game.get("date" if sport == "nfl" else "datetime")
+        quote = _game(DISPLAY_SCORE_PROVIDERS[sport], game.get("id"), start, state, status,
                       game.get("visitor_team_score"), game.get("home_team_score"))
         if quote:
             yield ((game.get("visitor_team") or {}).get("full_name"),
@@ -93,15 +114,16 @@ def _nhl(day):
             yield ((away.get("name") or {}).get("default"), (home.get("name") or {}).get("default"), quote)
 
 
-def _ncaa(day):
+def _ncaa(sport, day):
     date = datetime.fromisoformat(day).date()
+    code, division = ("MFB", 11) if sport == "ncaaf" else ("MBB", 1)
     def compact(payload):
         return json.dumps(payload, separators=(",", ":"))
 
     games = _json("https://sdataprod.ncaa.com/", params={
         "meta": "GetContests_web", "queryName": "GetContests_web",
         "extensions": compact({"persistedQuery": {"version": 1, "sha256Hash": NCAA_SCOREBOARD_HASH}}),
-        "variables": compact({"sportCode": "MBB", "division": 1,
+        "variables": compact({"sportCode": code, "division": division,
                               "seasonYear": date.year - (date.month < 7),
                               "contestDate": date.strftime("%m/%d/%Y"), "week": None}),
     })["data"]["contests"]
@@ -138,11 +160,16 @@ def fetch_display_scores(sport, dates):
     """Return only quotable in-progress or final games, with per-date recovery."""
     if sport not in DISPLAY_SCORE_PROVIDERS or not dates:
         return [], False
-    source = {"nba": _nba, "nhl": _nhl, "ncaab": _ncaa}[sport]
     games, available = [], False
-    for query in [dates] if sport == "nba" else dates:
+    batches_dates = sport in {"nba", "nfl"}
+    for query in [dates] if batches_dates else dates:
         try:
-            games.extend(source(query))
+            if batches_dates:
+                games.extend(_balldontlie(sport, query))
+            elif sport == "nhl":
+                games.extend(_nhl(query))
+            else:
+                games.extend(_ncaa(sport, query))
             available = True
         except (requests.RequestException, OSError, ValueError, TypeError, KeyError) as error:
             status = getattr(getattr(error, "response", None), "status_code", None)

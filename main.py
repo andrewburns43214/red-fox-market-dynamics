@@ -6538,6 +6538,7 @@ def update_final_scores_history():
     import hashlib
     import os
     from uuid import uuid4
+    from build_live_recent import read_csv_or_empty, verified_favorite_finals
     from mlb_fixtures import SCORE_SOURCE, cutover_at, match_fixture, read_context, timestamp, NEW_YORK
 
     data_dir = Path("data")
@@ -6550,7 +6551,8 @@ def update_final_scores_history():
     s = pd.read_csv(snap_path, dtype=str)
 
     rows = []
-    recorded_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    recorded_at = now.isoformat()
     cutover = cutover_at(data_dir)
     if (cutover and {"sport", "game_id", "game", "dk_start_iso"}.issubset(s)
             and (fixtures := read_context(data_dir))):
@@ -6597,9 +6599,6 @@ def update_final_scores_history():
         ~s["side"].apply(is_total).astype(bool) &
         ~s["side"].apply(is_spread).astype(bool)
     ]
-
-    if s.empty and not rows:
-        return
 
     s["team_norm"] = s["side"].apply(lambda x: _normalize_team_name(x))
     s["final_score_for"] = s["final_score_for"].astype(float)
@@ -6667,6 +6666,10 @@ def update_final_scores_history():
             "score_provider_event_id": "",
         })
 
+    old_scores = read_csv_or_empty(hist_path)
+    primary_game_ids = pd.DataFrame({"game_id": [row["game_id"] for row in rows]})
+    known_scores = pd.concat([old_scores, primary_game_ids], ignore_index=True)
+    rows.extend(verified_favorite_finals(read_csv_or_empty(data_dir / "performance_favorites.csv"), known_scores, now))
     if not rows:
         return
 
@@ -6687,7 +6690,7 @@ def update_final_scores_history():
     df_new["score_evidence_hash"] = df_new.apply(evidence_hash, axis=1)
 
     if hist_path.exists():
-        df_old = pd.read_csv(hist_path, dtype=str, keep_default_na=False)
+        df_old = old_scores
         for column in evidence_columns:
             if column not in df_old:
                 df_old[column] = ""

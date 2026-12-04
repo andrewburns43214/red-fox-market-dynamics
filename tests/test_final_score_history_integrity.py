@@ -1,5 +1,7 @@
 import pandas as pd
+from datetime import datetime, timezone
 
+import build_live_recent
 import main
 
 
@@ -40,3 +42,34 @@ def test_final_score_history_is_append_only_and_keeps_provenance(tmp_path, monke
     new_game = unchanged[unchanged["game_id"].eq("new-game")].iloc[0]
     assert new_game["team1_score"] == "20.0"
     assert len(unchanged) == 2
+
+
+def test_pending_favorite_final_survives_live_window_without_overwriting_history(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    start = (datetime.now(timezone.utc) - pd.Timedelta(days=1)).replace(microsecond=0)
+    row = {"event_id": "pending", "game": "Ohio State @ Nebraska", "sport": "ncaab",
+           "scheduled_start": start.isoformat(), "favorite_qualified": "yes", "favorite_origin": "",
+           "grade": ""}
+    pd.DataFrame([row, dict(row, event_id="manual", favorite_origin="manual")]).to_csv(
+        data / "performance_favorites.csv", index=False
+    )
+    pd.DataFrame([{"game_id": "pending"}]).to_csv(data / "snapshots.csv", index=False)
+    monkeypatch.chdir(tmp_path)
+    quote = {"event_time": start.isoformat(), "score_away": "85", "score_home": "75",
+             "score_provider": "ncaa", "score_provider_event_id": "123", "score_state": "in"}
+    monkeypatch.setattr(build_live_recent, "fetch_display_scores", lambda *args: (
+        [("Ohio State", "Nebraska", quote)], True
+    ))
+    main.update_final_scores_history()
+    assert not (data / "final_scores_history.csv").exists()
+
+    quote["score_state"] = "post"
+    main.update_final_scores_history()
+    history = pd.read_csv(data / "final_scores_history.csv", dtype=str)
+    assert history[["game_id", "team1_score", "team2_score", "score_source", "score_provider_event_id"]].values.tolist() == [
+        ["pending", "85", "75", "verified_scoreboard:ncaa", "123"]
+    ]
+    quote["score_away"] = "90"
+    main.update_final_scores_history()
+    pd.testing.assert_frame_equal(pd.read_csv(data / "final_scores_history.csv", dtype=str), history)

@@ -1077,7 +1077,8 @@ def _attach_results(ledger: pd.DataFrame, scores: pd.DataFrame, *, mlb_cutover=N
     result = ledger.copy()
     by_event = _score_map(scores)
     by_fixture = {(str(row.get("game_id", "")), _text(row.get("score_provider_event_id"))): row
-                  for _, row in scores.iterrows() if _text(row.get("score_provider_event_id"))}
+                  for _, row in scores.iterrows() if _text(row.get("score_provider_event_id"))
+                  and not _text(row.get("score_source")).startswith("verified_scoreboard:")}
     verified_bouts = _score_map(scores.loc[scores.get("score_source", pd.Series("", index=scores.index)).eq(ufc.SCORE_SOURCE)])
     graded_at = datetime.now(timezone.utc).isoformat()
     for index, row in result.iterrows():
@@ -1155,10 +1156,12 @@ def _attach_results(ledger: pd.DataFrame, scores: pd.DataFrame, *, mlb_cutover=N
             net = win_profit if grade == "WIN" else (-1.0 if grade == "LOSS" else 0.0)
             result.at[index, "net_profit_units"] = f"{round(net, 6):g}"
             result.at[index, "roi"] = f"{round(net, 6):g}"
+        source = _text(score.get("score_source"))
         result.at[index, "score_provider"] = _text(score.get("score_provider")) or (
-            "mlb" if _text(score.get("score_source")) == MLB_SCORE_SOURCE else "espn_final_scores_history"
+            source.removeprefix("verified_scoreboard:") if source.startswith("verified_scoreboard:")
+            else "mlb" if source == MLB_SCORE_SOURCE else "espn_final_scores_history"
         )
-        result.at[index, "score_source"] = _text(score.get("score_source")) or "final_scores_history.csv"
+        result.at[index, "score_source"] = source or "final_scores_history.csv"
         result.at[index, "score_provider_event_id"] = _text(score.get("score_provider_event_id"))
         result.at[index, "score_resolved_at"] = _text(score.get("resolved_at_utc"))
         result.at[index, "graded_at_utc"] = _text(row.get("graded_at_utc")) or graded_at

@@ -3,6 +3,7 @@ import pandas as pd
 from build_live_recent import index_display_scores, match_display_score
 from live_score_fallback import _game, _ncaa_names
 from performance_ledger import _scores_from_frozen
+import live_score_fallback
 
 
 def test_college_score_requires_ordered_participants_unique_event_and_nearby_start():
@@ -29,3 +30,24 @@ def test_alternate_display_result_does_not_grade_an_official_selection():
     assert _scores_from_frozen(display).empty
     official = pd.concat([pd.DataFrame([dict(row, score_provider="espn")]), display])
     assert _scores_from_frozen(official)["score_provider"].tolist() == ["espn"]
+
+
+def test_nfl_fallback_matches_after_midnight_utc_and_skips_unplayed_games(tmp_path, monkeypatch):
+    token = tmp_path / "credential"
+    token.write_text("test-only", encoding="utf-8")
+    monkeypatch.setattr(live_score_fallback, "BALLDONTLIE_CREDENTIAL", token)
+    start = pd.Timestamp("2026-12-04T01:15:00Z")
+    game = {"id": 1, "date": start.isoformat(), "status_state": "final",
+            "home_team_score": 10, "visitor_team_score": 17,
+            "visitor_team": {"full_name": "Kansas City Chiefs"}, "home_team": {"full_name": "Los Angeles Rams"}}
+
+    def scoreboard(url, **kwargs):
+        assert kwargs["params"]["dates[]"] == ["2026-12-03", "2026-12-04"]
+        return {"data": [game, dict(game, id=2, status_state="scheduled")]}
+
+    monkeypatch.setattr(live_score_fallback, "_json", scoreboard)
+    rows, available = live_score_fallback.fetch_display_scores("nfl", ["2026-12-03"])
+    assert available and len(rows) == 1
+    index = index_display_scores(rows, "nfl", start + pd.Timedelta(hours=4))
+    score = match_display_score(index, "nfl", "KC Chiefs @ LA Rams", start)
+    assert (score["score_away"], score["score_home"], score["score_state"]) == ("17", "10", "post")

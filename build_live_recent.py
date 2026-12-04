@@ -145,6 +145,10 @@ SCOREBOARD_TEAM_ALIASES = {
     "chi white sox": "chicago white sox",
     "chi cubs": "chicago cubs",
     "la angels": "los angeles angels",
+    "la chargers": "los angeles chargers",
+    "la rams": "los angeles rams",
+    "ny giants": "new york giants",
+    "ny jets": "new york jets",
     "ny mets": "new york mets",
     "ny yankees": "new york yankees",
     # Score-feed-only college identities observed in the live inventory.
@@ -331,6 +335,49 @@ def match_display_score(scores, sport, matchup, kickoff):
         if abs(when - kickoff) <= pd.Timedelta(minutes=60)
     ]
     return candidates[0] if len(candidates) == 1 else None
+
+
+def verified_favorite_finals(favorites, history, now):
+    """Recover finals for pending automatic Favorites from the fixture-checked feeds."""
+    if favorites.empty:
+        return []
+    known_ids = set(history.get("game_id", []))
+    pending = favorites.loc[
+        favorites["favorite_qualified"].eq("yes") & favorites["grade"].eq("")
+        & favorites["favorite_origin"].ne("manual")
+        & favorites["sport"].isin(DISPLAY_SCORE_PROVIDERS)
+        & ~favorites["event_id"].isin(known_ids)
+    ].copy()
+    pending["kickoff"] = pd.to_datetime(pending["scheduled_start"], errors="coerce", utc=True, format="mixed")
+    pending = pending.loc[pending["kickoff"].between(now - timedelta(days=14), now - timedelta(hours=1))]
+    results = []
+    for sport, group in pending.groupby("sport"):
+        dates = sorted(set(group["kickoff"].dt.tz_convert("America/New_York").dt.strftime("%Y-%m-%d")))
+        games, _ = fetch_display_scores(sport, dates)
+        scores = index_display_scores(games, sport, now)
+        for event_id, references in group.groupby("event_id"):
+            matchups = references["game"].unique()
+            starts = references["kickoff"].unique()
+            if not event_id or len(matchups) != 1 or len(starts) != 1 or " @ " not in matchups[0]:
+                continue
+            score = match_display_score(scores, sport, matchups[0], starts[0])
+            if not score or score["score_state"] != "post":
+                continue
+            away, home = matchups[0].split(" @ ", 1)
+            results.append({
+                "game_id": event_id, "team1": away, "team1_score": score["score_away"],
+                "team2": home, "team2_score": score["score_home"], "resolved_at_utc": now.isoformat(),
+                "score_source": "verified_scoreboard:" + score["score_provider"],
+                "score_provider_event_id": score["score_provider_event_id"],
+            })
+    provider_keys = ["score_source", "score_provider_event_id"]
+    if not results:
+        return results
+    verified = pd.DataFrame(results).drop_duplicates(provider_keys, keep=False)
+    if set(provider_keys).issubset(history):
+        seen = set(history[provider_keys].itertuples(index=False, name=None))
+        verified = verified.loc[[(source, event) not in seen for source, event in verified[provider_keys].itertuples(index=False, name=None)]]
+    return verified.to_dict("records")
 
 
 def read_csv_or_empty(path: Path) -> pd.DataFrame:
@@ -1092,7 +1139,9 @@ def main(scores_only: bool = False) -> None:
                     continue
                 is_manual = row.get("favorite_origin") == "manual"
                 score = manual_score(row, scores, DATA, now) if is_manual else match_live_score(scores, sport_key, matchup, kickoff)
-                if fallback_supported and (score is None or score.get("score_state") == "pre"):
+                has_score = score and all(str(score.get(column, "")).isdigit() for column in ("score_away", "score_home"))
+                if fallback_supported and (score is None or score.get("score_state") == "pre"
+                                           or (not has_score and score.get("score_state") == "in")):
                     if row.get("score_state") == "post" and row.get("score_provider") == "espn":
                         continue
                     if display_scores is None:
