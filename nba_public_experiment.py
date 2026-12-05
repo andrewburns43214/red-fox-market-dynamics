@@ -1,6 +1,7 @@
 """Prospective NBA public-favorite experiment and its private quote journal."""
 
 import json
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -13,6 +14,15 @@ VERSION = "red_fox_favorite_nba_public_eased_retention_experiment_v1"
 HANDOFF = "nba_public_eased_retention_verified_handoff"
 CONTROL = Path("/etc/redfox-nba-public-experiment.json")
 LIMIT = 10
+CONFLICT_REASON = (
+    "NBA pilot veto: heavy public support persisted as the moneyline moved sharply "
+    "toward the opponent and near even, with the spread or its price also favoring the opponent."
+)
+PHILADELPHIA_CORRECTION_REASON = (
+    "Owner-approved NBA pilot correction after tipoff, based on the original pregame entry. "
+    "Philadelphia -158 to -110 with 81% tickets and 75% money, Atlanta +133 to -108, "
+    "and unchanged Philadelphia -1.5 with juice moving toward Atlanta."
+)
 
 
 def is_experiment(row):
@@ -54,6 +64,52 @@ def public_profile(quote, fair):
             and splits[:2] != (100, 100) and splits[0] >= 70 and splits[1] >= 55)
 
 
+def _spread_quote(value):
+    from anomaly_board import _parse_quote_text
+
+    text = re.sub(r"\s+\(([+-]?\d{3,4})\)$", r" @ \1", str(value or "").strip())
+    return _parse_quote_text(text, "SPREAD")
+
+
+def public_opposition_conflict(quote, fair):
+    """Require paired, same-capture evidence of large opposing moves at a near-even price."""
+    if fair > .52 or quote["tickets"] < 75 or quote["money"] < 65:
+        return False
+    from anomaly_board import _parse_quote_text
+    from red_fox_favorite import _side_identity
+
+    moneyline = quote["paired_moneyline"]
+    opposing = [row for row in moneyline if _side_identity(row.get("flagged_side")) != quote["side"]]
+    if len(opposing) != 1:
+        return False
+    opponent = _side_identity(opposing[0].get("flagged_side"))
+    opponent_open = prob(_parse_quote_text(str(opposing[0].get("open_line") or ""), "MONEYLINE").get("odds"))
+    opened = prob(quote["open_price"])
+    if opponent_open is None or opened is None or not .985 <= (total := opponent_open + opened) <= 1.20:
+        return False
+    if opened / total - fair < .05 - 1e-10 or prob(quote["opponent_price"]) - opponent_open < .05 - 1e-10:
+        return False
+
+    spread = quote.get("paired_spread", [])
+    pair = {_side_identity(row.get("flagged_side")): row for row in spread}
+    if len(spread) != 2 or set(pair) != {quote["side"], opponent}:
+        return False
+    rows = (pair[quote["side"]], pair[opponent])
+    if any(row.get("data_badge") != "Clean" or utc(row.get("source_latest_at")) != quote["at"] for row in rows):
+        return False
+    opened_side, opened_opp = [_spread_quote(row.get("open_line")) for row in rows]
+    current_side, current_opp = [_spread_quote(row.get("current_line")) for row in rows]
+    a, b, c, d = (row.get("value") for row in (opened_side, opened_opp, current_side, current_opp))
+    if None in (a, b, c, d) or a != -b or c != -d:
+        return False
+    if c - a >= .5:
+        return True
+    if c != a:
+        return False
+    a, b, c, d = (prob(row.get("odds")) for row in (opened_side, opened_opp, current_side, current_opp))
+    return None not in (a, b, c, d) and c < a and d > b
+
+
 def assessment(state, quote, data_issue, opposition):
     raw, fair = probabilities(quote)
     profile = public_profile(quote, fair)
@@ -69,6 +125,8 @@ def assessment(state, quote, data_issue, opposition):
         return data_issue, True
     if opposition:
         return opposition, True
+    if profile and public_opposition_conflict(quote, fair):
+        return CONFLICT_REASON, True
     if adverse_peak:
         return "Paired moneyline gave back at least one raw and no-vig point from its verified peak.", False
     if eligible:
@@ -84,6 +142,14 @@ def assessment(state, quote, data_issue, opposition):
     if opened is None or raw - opened > -.005 + 1e-10:
         return "Moneyline easing below 0.5 implied points without verified favorable retention.", False
     return "", False
+
+
+def is_philadelphia_correction(row):
+    """Identify the already-published entry explicitly withdrawn by the owner."""
+    return (row.get("sport") == "nba" and str(row.get("game_id") or row.get("event_id")) == "35102241"
+            and (row.get("market_display") or row.get("market")) == "MONEYLINE"
+            and row.get("favorite_rule_version") == VERSION and row.get("favorite_pathway") == PATHWAY
+            and (row.get("favorite_side") or row.get("side")) == "PHI 76ers")
 
 
 def advance(state, quote, remaining, issue, hard, new_allowed):

@@ -101,3 +101,40 @@ def test_unverified_capture_cannot_remove_an_existing_experiment(tmp_path, monke
     capture(data, "2026-11-28T22:20:00Z")
     capture(data, "2026-11-28T22:40:00Z", quote_at="2026-11-28T22:20:00Z")
     assert read(data, "red_fox_favorite_tracking.csv").iloc[-1].favorite_state == "qualified"
+
+
+def test_pilot_veto_requires_every_part_of_the_opposing_market_pattern():
+    at = experiment.utc("2026-12-04T21:21:45Z")
+    quote = dict(at=at, side="home", price=-110, opponent_price=-108, open_price=-158,
+                 tickets=81, money=75, opponent_tickets=19, opponent_money=25,
+                 paired_moneyline=[dict(flagged_side="Home"), dict(flagged_side="Away", open_line="+133")],
+                 paired_spread=[
+                     dict(flagged_side="Home -1.5", open_line="-1.5 (-104)", current_line="-1.5 (-102)",
+                          source_latest_at=at, data_badge="Clean"),
+                     dict(flagged_side="Away +1.5", open_line="+1.5 (-116)", current_line="+1.5 (-119)",
+                          source_latest_at=at, data_badge="Clean"),
+                 ])
+    assert experiment.assessment({}, quote, "", "") == (experiment.CONFLICT_REASON, True)
+    assert experiment.assessment({"entry": quote}, quote, "", "") == (experiment.CONFLICT_REASON, True)
+    spread = quote["paired_spread"]
+    moved = [dict(spread[0], current_line="-1 (-104)"), dict(spread[1], current_line="+1 (-116)")]
+    assert experiment.assessment({}, dict(quote, paired_spread=moved), "", "") == (experiment.CONFLICT_REASON, True)
+    unchanged = [dict(side, current_line=side["open_line"]) for side in spread]
+    for variation in (
+        dict(quote, paired_spread=[]),
+        dict(quote, paired_spread=unchanged),
+        dict(quote, paired_spread=[dict(spread[0], source_latest_at=ACTIVATION), spread[1]]),
+        dict(quote, money=60, opponent_money=40),
+        dict(quote, price=-130, opponent_price=110),
+        dict(quote, paired_moneyline=[quote["paired_moneyline"][0], dict(flagged_side="Away", open_line="+103")]),
+    ):
+        assert experiment.assessment({}, variation, "", "") == ("", False)
+
+
+def test_philadelphia_correction_is_specific_to_the_published_pilot_entry():
+    row = dict(sport="nba", game_id="35102241", market_display="MONEYLINE", favorite_side="PHI 76ers",
+               favorite_rule_version=experiment.VERSION, favorite_pathway=experiment.PATHWAY)
+    assert experiment.is_philadelphia_correction(row)
+    assert not experiment.is_philadelphia_correction(dict(row, favorite_rule_version="nba_follow"))
+    assert not experiment.is_philadelphia_correction(dict(row, game_id="another_game"))
+    assert not experiment.is_philadelphia_correction(dict(row, favorite_side="ATL Hawks"))
