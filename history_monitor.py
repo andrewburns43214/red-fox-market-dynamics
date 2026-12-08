@@ -15,12 +15,11 @@ import subprocess
 import urllib.error
 import urllib.request
 
-from history_store import atomic_text, packed
+from history_store import FREE_DISK_RESERVE, OPTIONAL_HISTORY_HEADROOM, atomic_text, packed
 
 
 GIB = 1024 ** 3
 RECIPIENT = "andrewburns43214@gmail.com"
-LEVELS = (20, 17, 15)
 
 
 def command(*args):
@@ -75,28 +74,30 @@ def forecast(daily, current):
     if not slopes:
         return None
     burn = statistics.median(slopes)
-    return (current - 15 * GIB) / burn if burn > 0 and current > 15 * GIB else None
+    return (current - FREE_DISK_RESERVE) / burn if burn > 0 and current > FREE_DISK_RESERVE else None
 
 
 def alerts(root, private, state, now, free):
     messages = {}
     instant = {"archive_integrity"}
-    thresholds = state.setdefault("disk_levels", {})
-    for level in LEVELS:
-        name = f"disk_{level}"
-        if free <= GIB * level:
-            if name not in thresholds:
-                messages[name] = f"Available disk is {free / GIB:.2f} GiB. Red Fox crossed the {level} GiB threshold."
-                instant.add(name)
-        elif free > GIB * (level + .5):
-            thresholds.pop(name, None)
+    if free <= FREE_DISK_RESERVE:
+        instant.add("disk_reserve")
+        messages["disk_reserve"] = (
+            f"Only {free / GIB:.2f} GiB is free. The 15 GiB production reserve has been reached. "
+            "Investigate disk usage promptly. Optional historical indexing is on hold."
+        )
+    elif free < OPTIONAL_HISTORY_HEADROOM:
+        messages["disk_pressure"] = (
+            f"Red Fox has {free / GIB:.2f} GiB free. Optional historical indexing is on hold "
+            "to protect the 15 GiB production reserve. Review continued storage growth."
+        )
     daily = state.setdefault("daily", {})
     day = int(now // 86400)
     daily[str(day)] = free
     for key in list(daily):
         if int(key) < day - 44:
             del daily[key]
-    if (days := forecast(daily, free)) is not None and days <= 365:
+    if free >= OPTIONAL_HISTORY_HEADROOM and (days := forecast(daily, free)) is not None and days <= 30:
         messages["capacity_forecast"] = f"The recent storage trend projects reaching the 15 GiB reserve in about {round(days)} days."
     if issue := collection_issue(root, now):
         messages["collection"] = issue
@@ -118,7 +119,8 @@ def alerts(root, private, state, now, free):
             messages["outcomes"] = "No outcome reconciliation completion marker was found in the past four hours."
     manifest = private.parent / "public" / "comparisons" / "index.json"
     if not Path("/etc/redfox-history-comparisons.disabled").exists() and (
-        failed("redfox-history-public.service") or age(manifest, now) > 45 * 60
+        failed("redfox-history-public.service")
+        or (free >= OPTIONAL_HISTORY_HEADROOM and age(manifest, now) > 45 * 60)
     ):
         messages["comparisons"] = "Historical comparison processing is failing or has stopped updating its publication index."
     if command("systemctl", "is-enabled", "redfox-team-intelligence.timer").strip() == "enabled":
@@ -160,11 +162,6 @@ def alerts(root, private, state, now, free):
         if (not Path("/etc/redfox-history-backup.env").is_file() or failed("redfox-history-backup.service") or
                 not any(now - t < 48 * 3600 for t, _ in backup_success())):
             messages["backup_attention"] = "The enabled off-host backup is missing configuration, failed, or has no successful run in 48 hours."
-    else:
-        last_reminder = state.setdefault("backup_reminder", now)
-        if now - last_reminder >= 90 * 86400:
-            instant.add("backup_reminder")
-            messages["backup_reminder"] = "Quarterly reminder: off-host backups are disabled. A same-host restore does not protect against loss of the Droplet."
     return messages, instant
 
 
@@ -237,18 +234,16 @@ def monitor(root, private, now):
     for key, message in messages.items():
         entry = pending.setdefault(key, {"seen": 0, "first": int(now), "sent": False, "message": message})
         entry["seen"] += 1
-        if not entry["sent"] and (key in instant or entry["seen"] >= 2):
-            ready[key] = entry.get("message", message)
+        wait = {"disk_pressure": 3600, "capacity_forecast": 86400}.get(key)
+        confirmed = now - entry["first"] >= wait if wait is not None else entry["seen"] >= 2
+        if not entry["sent"] and (key in instant or confirmed):
+            ready[key] = message
     try:
         if ready:
             key = hashlib.sha256(packed([(k, pending[k]["first"]) for k in sorted(ready)]).encode()).hexdigest()
             email_id = deliver("Red Fox historical infrastructure alert", "\n\n".join(ready.values()), key)
             for name in ready:
                 pending[name]["sent"] = True
-                if name.startswith("disk_"):
-                    state["disk_levels"][name] = now
-                if name == "backup_reminder":
-                    state["backup_reminder"] = now
             print(packed({"delivered_to_provider": email_id, "alerts": list(ready)}))
         else:
             print(packed({"alerts": [], "watching": sorted(messages)}))

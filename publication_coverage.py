@@ -53,6 +53,11 @@ class CoverageStore:
                 CREATE INDEX IF NOT EXISTS transitions_market ON transitions(sport,game_id,market_display);
                 CREATE INDEX IF NOT EXISTS transitions_clock ON transitions(recorded_at);
                 CREATE TABLE IF NOT EXISTS maintenance (key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE IF NOT EXISTS scrape_audit_state (
+                    sport TEXT NOT NULL, game_id TEXT NOT NULL, market_display TEXT NOT NULL,
+                    phase TEXT NOT NULL, signature TEXT NOT NULL, seen_day TEXT NOT NULL,
+                    PRIMARY KEY (sport,game_id,market_display,phase)
+                ) WITHOUT ROWID;
             ''')
 
     def connect(self):
@@ -72,6 +77,7 @@ class CoverageStore:
             db.execute("DELETE FROM pages WHERE captured_at < ?", ((now - timedelta(hours=48)).isoformat(),))
             db.execute("DELETE FROM transitions WHERE recorded_at < ?", ((now - timedelta(days=14)).isoformat(),))
             db.execute("DELETE FROM runs WHERE started_at < ?", ((now - timedelta(days=14)).isoformat(),))
+            db.execute("DELETE FROM scrape_audit_state WHERE seen_day < ?", ((now - timedelta(days=14)).date().isoformat(),))
             db.execute("INSERT OR REPLACE INTO maintenance VALUES ('last_prune', ?)", (now.isoformat(),))
             db.execute("PRAGMA optimize")
         return True
@@ -106,6 +112,22 @@ class CoverageStore:
                 # solely because a scrape/publication clock or run ID advanced.
                 state_fields = ("state", "validation_state", "capture_exclusion_reason", "published", "publication_eligible", "in_window_scope")
                 changed = any(previous.get(field) != payload.get(field) for field in state_fields)
+                if state in {"DISCOVERED", "VALIDATED"}:
+                    # A scrape temporarily resets validation while it parses.
+                    # Compare each phase to its own last receipt. Keep real
+                    # phase changes without logging a reset on every capture.
+                    receipt_fields = ("game", "dk_start_iso", "identity_verified", "league_identified",
+                                      "discovery_basis", "validation_state", "capture_exclusion_reason")
+                    signature = json.dumps([payload.get(field) for field in receipt_fields], sort_keys=True, default=str)
+                    receipt = (*key, state)
+                    prior = db.execute(
+                        "SELECT signature,seen_day FROM scrape_audit_state WHERE (sport,game_id,market_display,phase)=(?,?,?,?)",
+                        receipt,
+                    ).fetchone()
+                    changed = prior is None or prior[0] != signature
+                    if changed or prior[1] != now[:10]:
+                        db.execute("INSERT OR REPLACE INTO scrape_audit_state VALUES (?,?,?,?,?,?)",
+                                   (*receipt, signature, now[:10]))
                 if not old or changed:
                     db.execute("INSERT INTO transitions VALUES (?,?,?,?,?,?,?)", (run_id, *key, now, state, encoded))
 

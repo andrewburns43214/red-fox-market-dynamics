@@ -33,3 +33,28 @@ def test_removes_only_stale_favorite_shadow_atomic_temps(tmp_path):
     assert not stale.exists()
     assert fresh.exists()
     assert unrelated.exists()
+
+
+def test_chrome_cleanup_keeps_active_fresh_and_unrelated_directories(tmp_path):
+    managed = tmp_path / "tmp"
+    managed.mkdir()
+    proc = tmp_path / "proc"
+    pid = proc / "123"
+    pid.mkdir(parents=True)
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(days=3)).timestamp()
+    retained = []
+    for name in ("expired", "active", "fresh"):
+        p = managed / f".org.chromium.Chromium.scoped_dir.{name}"
+        p.mkdir()
+        if name != "fresh":
+            os.utime(p, (old, old))
+        if name == "active":
+            (pid / "cmdline").write_bytes(os.fsencode(f"--user-data-dir={p}") + b"\x00")
+        if name != "expired":
+            retained.append(p)
+    other = managed / "historical-archive"
+    other.mkdir()
+    os.utime(other, (old, old))
+    assert maintenance.reap_browser_profiles(managed, now=now, proc=proc) == 1
+    assert all(p.exists() for p in [other, *retained])

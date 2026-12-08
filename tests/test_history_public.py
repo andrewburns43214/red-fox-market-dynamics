@@ -221,6 +221,34 @@ def test_storage_forecast_requires_sustained_daily_trend():
     assert abs(forecast(points, 20 * GIB) - 250) < .01
 
 
+def test_storage_monitor_only_sends_for_actionable_pressure(tmp_path, monkeypatch):
+    import history_monitor as monitor
+
+    state = tmp_path / "private"
+    state.mkdir()
+    sent = []
+    usage = {"free": 19.77 * GIB}
+    monkeypatch.setattr(monitor.shutil, "disk_usage", lambda _: type("Disk", (), usage))
+    monkeypatch.setattr(monitor, "collection_issue", lambda *args: None)
+    monkeypatch.setattr(monitor, "failed", lambda *_: False)
+    monkeypatch.setattr(monitor, "age", lambda *_: 0)
+    monkeypatch.setattr(monitor, "command", lambda *_: "disabled")
+    monkeypatch.setattr(monitor, "json_messages", lambda *_: [])
+    monkeypatch.setattr(monitor, "deliver", lambda *args: sent.append(args[1]))
+    now = 1796729790
+    monitor.monitor(tmp_path, state, now)
+    assert sent == []
+    usage["free"] = 17.5 * GIB
+    for delta in (0, 900, 1800, 2700):
+        monitor.monitor(tmp_path, state, now + delta)
+    assert sent == []
+    monitor.monitor(tmp_path, state, now + 3600)
+    assert len(sent) == 1 and "Optional historical indexing is on hold" in sent[0]
+    usage["free"] = 15 * GIB
+    monitor.monitor(tmp_path, state, now + 4500)
+    assert len(sent) == 2 and "production reserve has been reached" in sent[1]
+
+
 def test_replaced_ufc_opponent_cannot_grade_an_older_quote(tmp_path):
     with connect(tmp_path) as db:
         before = utc("2026-11-27T00:00:00Z")

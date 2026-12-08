@@ -18,7 +18,7 @@ from history_comparisons import (ADDED_WINDOWS, CONTEXT_VERSION, MARKETS, WINDOW
                                  fixture_pairs, grade, implied, outcome_signature, recorded_split_context, side_key)
 from history_evidence import EvidenceStore, Ledger, LEDGER_VERSION, MIN_HISTORY, priced_summary
 from history_scenarios import VERSION as SCENARIO_VERSION, partitions
-from history_store import FREE_DISK_RESERVE, SPORTS, atomic_text, digest, eligible_pairs, latest_provider_outcomes, number, packed, quote_part, start_evidence, utc
+from history_store import OPTIONAL_HISTORY_HEADROOM, SPORTS, atomic_text, digest, eligible_pairs, latest_provider_outcomes, number, packed, quote_part, start_evidence, utc
 from team_aliases import _split_game
 from ufc_bout_integrity import fighter_key
 
@@ -756,8 +756,8 @@ def build(db, root, output, control, now, *, preview=False, events=(), budget=No
     if control.exists():
         write(manifest, {"enabled": False, "games": [], "generated": utc(now)})
         return {"disabled": True}
-    if shutil.disk_usage(output).free < FREE_DISK_RESERVE:
-        return {"deferred": "disk reserve"}
+    if shutil.disk_usage(output).free < OPTIONAL_HISTORY_HEADROOM:
+        return {"deferred": "storage headroom"}
     board = fixture_groups(read_rows(root / "data/anomaly_board.csv"))
     recent = fixture_groups(row for row in read_rows(root / "data/live_recent.csv")
                             if utc(row.get("frozen_at_utc")))

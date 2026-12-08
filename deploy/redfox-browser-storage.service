@@ -1,0 +1,10 @@
+[Unit]
+Description=Remove abandoned Chrome profiles from Red Fox scraper storage
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/red-fox-market-dynamics
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=600
+ExecStart=/opt/red-fox-market-dynamics/.venv/bin/python ops/redfox-storage-maintenance.py --reap-browser-profiles

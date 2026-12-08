@@ -10,7 +10,7 @@ import shutil
 import time
 
 from history_blocks import decode, encode
-from history_store import FREE_DISK_RESERVE, connect, eligible_pairs, latest_provider_outcomes, number, packed, start_evidence, utc
+from history_store import OPTIONAL_HISTORY_HEADROOM, connect, eligible_pairs, latest_provider_outcomes, number, packed, start_evidence, utc
 from team_aliases import _split_game, normalize_team_name
 from ufc_bout_integrity import fighter_key
 
@@ -487,8 +487,8 @@ def main():
     parser.add_argument("--upgrade-existing", action="store_true")
     parser.add_argument("--upgrade-sport", choices=("nfl", "ncaaf", "nba", "ncaab", "nhl", "mlb", "ufc"))
     args = parser.parse_args()
-    if shutil.disk_usage(args.state).free < FREE_DISK_RESERVE:
-        print(packed({"deferred": "disk reserve"}))
+    if shutil.disk_usage(args.state).free < OPTIONAL_HISTORY_HEADROOM:
+        print(packed({"deferred": "storage headroom"}))
         return
     with connect(args.state) as db:
         print(packed(rebuild(db, datetime.now(timezone.utc), args.limit,

@@ -538,3 +538,20 @@ def test_unchanged_scrape_does_not_duplicate_historical_state_transitions(tmp_pa
     store.update([{**row, "validation_state": "VALIDATED", "capture_exclusion_reason": ""}], "second", "VALIDATED")
     with store.connect() as db:
         assert db.execute("SELECT count(*) FROM transitions").fetchone()[0] == 2
+
+
+def test_repeated_scrape_phases_only_keep_actual_changes(tmp_path):
+    store = CoverageStore(tmp_path)
+    row = dict(sport="nfl", game_id="123", market_display="SPREAD", validation_state="NOT_VALIDATED",
+               capture_exclusion_reason="RAW_MARKET_PARSE_FAILED", identity_verified=True)
+    good = dict(row, validation_state="VALIDATED", capture_exclusion_reason="")
+    for capture in ("first", "second", "third"):
+        store.update([dict(row, discovery_run_id=capture)], capture, "DISCOVERED")
+        store.update([good], capture, "VALIDATED")
+    assert store.inventory()[0]["validation_state"] == "VALIDATED"
+    store.update([row], "changed", "DISCOVERED")
+    store.update([dict(row, validation_state="REJECTED")], "changed", "VALIDATED")
+    with store.connect() as db:
+        assert db.execute("SELECT run_id,state FROM transitions ORDER BY rowid").fetchall() == [
+            ("first", "DISCOVERED"), ("first", "VALIDATED"), ("changed", "VALIDATED"),
+        ]

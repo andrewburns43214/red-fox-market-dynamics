@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import sqlite3
 import sys
 
@@ -14,6 +16,7 @@ from snapshot_store import compact_snapshot_history, snapshot_lock
 
 FAVORITE_SHADOW_TEMP_GLOB = '.red_fox_favorite_shadow.csv.*.tmp'
 STALE_ATOMIC_TEMP_MINUTES = 15
+BROWSER_TEMP = re.compile(r"\.(?:org\.chromium\.Chromium\.scoped_dir\.\w+|com\.google\.Chrome\.\w+)")
 
 
 def remove_stale_atomic_temps(data, *, now=None, minimum_age_minutes=STALE_ATOMIC_TEMP_MINUTES):
@@ -41,6 +44,44 @@ def remove_stale_atomic_temps(data, *, now=None, minimum_age_minutes=STALE_ATOMI
         removed += 1
         removed_bytes += stat.st_size
     return {'files': removed, 'bytes': removed_bytes}
+
+
+def reap_browser_profiles(directory, *, now=None, proc=Path("/proc")):
+    """Remove old scraper-owned Chrome scratch directories outside publication."""
+    directory = Path(directory).resolve()
+    if not directory.is_dir() or not proc.is_dir():
+        return 0
+    cutoff = (now or datetime.now(timezone.utc)).timestamp() - 2 * 86400
+    prefix = os.fsencode(str(directory) + os.sep)
+    in_use = set()
+    for process in proc.iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            for argument in (process / "cmdline").read_bytes().split(b"\0"):
+                if prefix in argument:
+                    in_use.add(os.fsdecode(argument.split(prefix, 1)[1].split(b"/", 1)[0]))
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    removed = 0
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if (not BROWSER_TEMP.fullmatch(entry.name) or entry.name in in_use
+                    or not entry.is_dir(follow_symlinks=False)):
+                continue
+            try:
+                if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+                    continue
+                lock = Path(entry.path) / "SingletonLock"
+                if lock.is_symlink():
+                    pid = os.readlink(lock).rsplit("-", 1)[-1]
+                    if pid.isdigit() and (proc / pid).exists():
+                        continue
+                shutil.rmtree(entry.path)
+                removed += 1
+            except FileNotFoundError:
+                continue
+    return removed
 
 
 def parse_time(value):
@@ -121,8 +162,13 @@ def main():
     parser.add_argument('--root', default='/opt/red-fox-market-dynamics')
     parser.add_argument('--compact-snapshots', action='store_true')
     parser.add_argument('--vacuum-coverage', action='store_true')
+    parser.add_argument('--reap-browser-profiles', action='store_true')
     args = parser.parse_args()
-    print(json.dumps(maintain(Path(args.root), compact_snapshots=args.compact_snapshots, vacuum_coverage=args.vacuum_coverage), sort_keys=True))
+    if args.reap_browser_profiles:
+        result = {"stale_browser_profiles": reap_browser_profiles(Path(args.root) / "tmp")}
+    else:
+        result = maintain(Path(args.root), compact_snapshots=args.compact_snapshots, vacuum_coverage=args.vacuum_coverage)
+    print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == '__main__':

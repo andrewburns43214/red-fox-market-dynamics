@@ -20,6 +20,7 @@ import history_blocks as blocks
 
 SPORTS = {"nfl", "ncaaf", "nba", "ncaab", "nhl", "mlb", "ufc"}
 FREE_DISK_RESERVE = 15 * 1024**3
+OPTIONAL_HISTORY_HEADROOM = 18 * 1024**3
 PRICE = re.compile(r"(?:@\s*|\()([+-]\d{3,})\s*\)?$")
 HANDICAP = re.compile(r"\s([+-]?\d+(?:\.\d+)?)$")
 PICKEM = re.compile(r"\s(?:PK|PICK|PICK'EM)$", re.IGNORECASE)
@@ -545,7 +546,7 @@ def main():
             capacity_deferred, budget_deferred = False, False
             end = time.monotonic() + options.archive_seconds
             for path in archive_sources(options.root, options.state):
-                if shutil.disk_usage(options.state).free < FREE_DISK_RESERVE:
+                if shutil.disk_usage(options.state).free < OPTIONAL_HISTORY_HEADROOM:
                     capacity_deferred = True
                     break
                 remaining = end - time.monotonic()
@@ -563,16 +564,20 @@ def main():
             print(packed({"imported_shards": seen, "capacity_deferred": capacity_deferred,
                           "budget_deferred": budget_deferred}))
         elif options.command == "observe":
-            print(packed({"decision_changes": ingest_board(db, data / "anomaly_board.csv")}))
+            if shutil.disk_usage(options.state).free < OPTIONAL_HISTORY_HEADROOM:
+                print(packed({"decision_changes": 0, "deferred": "storage headroom"}))
+            else:
+                print(packed({"decision_changes": ingest_board(db, data / "anomaly_board.csv")}))
         elif options.command == "decisions":
             sources = ("red_fox_favorite_tracking.csv", "red_fox_favorite_review.csv", "anomaly_action_ledger.csv")
             counts = {name: ingest_decisions(db, data / name) for name in sources if (data / name).exists()}
-            if (data / "publication_coverage.sqlite3").is_file():
+            if ((data / "publication_coverage.sqlite3").is_file()
+                    and shutil.disk_usage(options.state).free >= OPTIONAL_HISTORY_HEADROOM):
                 counts["publication_transitions"] = ingest_coverage(db, data / "publication_coverage.sqlite3")
             print(packed(counts))
         elif options.command == "hot":
-            if shutil.disk_usage(options.state).free < FREE_DISK_RESERVE:
-                print(packed({"indexed_rows": 0, "deferred": "disk reserve"}))
+            if shutil.disk_usage(options.state).free < OPTIONAL_HISTORY_HEADROOM:
+                print(packed({"indexed_rows": 0, "deferred": "storage headroom"}))
             else:
                 print(packed({"indexed_rows": ingest_quotes(db, data / "snapshots.csv")}))
         elif options.command == "import-results":
