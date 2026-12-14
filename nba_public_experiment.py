@@ -14,15 +14,24 @@ VERSION = "red_fox_favorite_nba_public_eased_retention_experiment_v1"
 HANDOFF = "nba_public_eased_retention_verified_handoff"
 CONTROL = Path("/etc/redfox-nba-public-experiment.json")
 LIMIT = 10
+MIN_PRICE = -220
+PRICE_CAP_REASON = "NBA pilot price was more expensive than the -220 limit."
 CONFLICT_REASON = (
     "NBA pilot veto: heavy public support persisted as the moneyline moved sharply "
     "toward the opponent and near even, with the spread or its price also favoring the opponent."
 )
-PHILADELPHIA_CORRECTION_REASON = (
-    "Owner-approved NBA pilot correction after tipoff, based on the original pregame entry. "
-    "Philadelphia -158 to -110 with 81% tickets and 75% money, Atlanta +133 to -108, "
-    "and unchanged Philadelphia -1.5 with juice moving toward Atlanta."
-)
+PUBLISHED_CORRECTIONS = {
+    ("35102241", "PHI 76ers"): (
+        "Owner-approved NBA pilot correction after tipoff, based on the original pregame entry. "
+        "Philadelphia -158 to -110 with 81% tickets and 75% money, Atlanta +133 to -108, "
+        "and unchanged Philadelphia -1.5 with juice moving toward Atlanta."
+    ),
+    ("35162755", "LA Lakers"): (
+        "Owner-approved NBA pilot correction after settlement. The Lakers entered at -217 and "
+        "closed at -243. The prior favorable-retention branch bypassed the -220 limit. "
+        "The original entry and loss are preserved for audit."
+    ),
+}
 
 
 def is_experiment(row):
@@ -55,6 +64,11 @@ def probabilities(quote):
     if ours is None or theirs is None or not .985 <= ours + theirs <= 1.20:
         return None, None
     return ours, ours / (ours + theirs)
+
+
+def price_allowed(quote):
+    price = quote.get("price")
+    return price is not None and MIN_PRICE <= price <= -100
 
 
 def public_profile(quote, fair):
@@ -125,6 +139,8 @@ def assessment(state, quote, data_issue, opposition):
         return data_issue, True
     if opposition:
         return opposition, True
+    if quote["price"] is not None and quote["price"] < MIN_PRICE:
+        return PRICE_CAP_REASON, False
     if profile and public_opposition_conflict(quote, fair):
         return CONFLICT_REASON, True
     if adverse_peak:
@@ -136,7 +152,7 @@ def assessment(state, quote, data_issue, opposition):
         return "", False
     if not profile:
         return "Paired favorite identity or public split requirements failed.", False
-    if not -220 <= quote["price"] <= -100:
+    if not price_allowed(quote):
         return "Public easing price outside −220 to −100.", False
     opened = prob(quote["open_price"])
     if opened is None or raw - opened > -.005 + 1e-10:
@@ -144,12 +160,14 @@ def assessment(state, quote, data_issue, opposition):
     return "", False
 
 
-def is_philadelphia_correction(row):
-    """Identify the already-published entry explicitly withdrawn by the owner."""
-    return (row.get("sport") == "nba" and str(row.get("game_id") or row.get("event_id")) == "35102241"
-            and (row.get("market_display") or row.get("market")) == "MONEYLINE"
-            and row.get("favorite_rule_version") == VERSION and row.get("favorite_pathway") == PATHWAY
-            and (row.get("favorite_side") or row.get("side")) == "PHI 76ers")
+def published_correction_reason(row):
+    """Identify specific previously published pilot entries withdrawn by the owner."""
+    if (row.get("sport") != "nba" or (row.get("market_display") or row.get("market")) != "MONEYLINE"
+            or row.get("favorite_rule_version") != VERSION or row.get("favorite_pathway") != PATHWAY):
+        return ""
+    return PUBLISHED_CORRECTIONS.get(
+        (str(row.get("game_id") or row.get("event_id")), row.get("favorite_side") or row.get("side")), ""
+    )
 
 
 def advance(state, quote, remaining, issue, hard, new_allowed):
@@ -175,7 +193,8 @@ def advance(state, quote, remaining, issue, hard, new_allowed):
             issue, hard = "Material adverse moneyline move from entry inside T−40.", True
         previous = state.get("failure")
         if issue:
-            if hard or remaining <= 30 or (remaining > 40 and previous and 5 <= minutes(at, previous) <= 25):
+            if (hard or issue == PRICE_CAP_REASON or remaining <= 30
+                    or (remaining > 40 and previous and 5 <= minutes(at, previous) <= 25)):
                 state.update(removed=issue, hard_removal=hard)
                 return "removed"
             if previous is None or minutes(at, previous) > 25:
@@ -392,6 +411,8 @@ def reconcile(live, candidates, data_dir, now):
         state = game["state"]
         entry, final = state.get("entry"), state.get("last_quote")
         if not entry or not final or state.get("removed") or not state.get("reviewed") or clock(now) < clock(game["kickoff"]):
+            continue
+        if not price_allowed(entry) or not price_allowed(final):
             continue
         try:
             evidence = json.loads(row["favorite_supporting_evidence"])

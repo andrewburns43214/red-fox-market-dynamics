@@ -1396,14 +1396,15 @@ def update_performance_ledger(
             ledger.at[index, "classification_correction_reason"] = FAVORITE_KPI_EXCLUSIONS[exclusion_key]
             ledger.at[index, "classification_original_publication"] = "published"
         for index, row in ledger.loc[ledger["sport"].eq("nba")].iterrows():
-            if not nba_experiment.is_philadelphia_correction(row):
+            reason = nba_experiment.published_correction_reason(row)
+            if not reason:
                 continue
             ledger.at[index, "favorite_qualified"] = "no"
             ledger.at[index, "favorite_originally_qualified"] = "yes"
             ledger.at[index, "candidate_decision"] = "rule_invalidated"
-            ledger.at[index, "candidate_decision_reason"] = nba_experiment.PHILADELPHIA_CORRECTION_REASON
+            ledger.at[index, "candidate_decision_reason"] = reason
             ledger.at[index, "classification_correction"] = "yes"
-            ledger.at[index, "classification_correction_reason"] = nba_experiment.PHILADELPHIA_CORRECTION_REASON
+            ledger.at[index, "classification_correction_reason"] = reason
             ledger.at[index, "classification_original_publication"] = "published"
             if not _text(row.get("classification_corrected_at_utc")):
                 ledger.at[index, "classification_corrected_at_utc"] = datetime.now(timezone.utc).isoformat()

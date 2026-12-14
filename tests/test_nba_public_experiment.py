@@ -14,10 +14,11 @@ KICKOFF = "2026-11-29T01:00:00Z"
 ACTIVATION = "2026-11-28T22:01:00Z"
 
 
-def capture(data, at, price=-145, opponent=125, *, quote_at=None, mismatch=False, retrace=False, legacy=False):
+def capture(data, at, price=-145, opponent=125, *, quote_at=None, mismatch=False, retrace=False, legacy=False,
+            open_price=-165):
     common = dict(reaction="Watch", direction="LIMITED", path="Held", source_latest_at=quote_at or at)
     quotes = [side("Away", f"{opponent:+}", bets=25, money=40, **common),
-              side("Home", f"{price:+}", open_line="-165", bets=75, money=60, return_toward_open=retrace, **common)]
+              side("Home", f"{price:+}", open_line=f"{open_price:+}", bets=75, money=60, return_toward_open=retrace, **common)]
     ml = market("nba", "MONEYLINE", quotes, supported_side="", game_id="experiment")
     ml.update(kickoff_iso=KICKOFF, state_as_of_utc=quote_at or at, cross_market_mismatch=mismatch)
     board = apply_red_fox_favorites(pd.DataFrame([ml]), as_of=at, nov24_goalies={})
@@ -131,10 +132,34 @@ def test_pilot_veto_requires_every_part_of_the_opposing_market_pattern():
         assert experiment.assessment({}, variation, "", "") == ("", False)
 
 
-def test_philadelphia_correction_is_specific_to_the_published_pilot_entry():
+def test_published_corrections_are_specific_to_the_two_published_pilot_entries():
     row = dict(sport="nba", game_id="35102241", market_display="MONEYLINE", favorite_side="PHI 76ers",
                favorite_rule_version=experiment.VERSION, favorite_pathway=experiment.PATHWAY)
-    assert experiment.is_philadelphia_correction(row)
-    assert not experiment.is_philadelphia_correction(dict(row, favorite_rule_version="nba_follow"))
-    assert not experiment.is_philadelphia_correction(dict(row, game_id="another_game"))
-    assert not experiment.is_philadelphia_correction(dict(row, favorite_side="ATL Hawks"))
+    assert experiment.published_correction_reason(row)
+    assert experiment.published_correction_reason(dict(row, game_id="35162755", favorite_side="LA Lakers"))
+    assert not experiment.published_correction_reason(dict(row, favorite_rule_version="nba_follow"))
+    assert not experiment.published_correction_reason(dict(row, game_id="another_game"))
+    assert not experiment.published_correction_reason(dict(row, favorite_side="ATL Hawks"))
+
+
+def test_pilot_removes_expensive_favorable_move_and_requires_fresh_requalification(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    monkeypatch.setattr(experiment, "settings", lambda: (True, experiment.utc(ACTIVATION)))
+    capture(data, "2026-11-28T22:10:00Z", -217, 180, open_price=-239)
+    entered = capture(data, "2026-11-28T22:20:00Z", -217, 180, open_price=-239)
+    assert entered.iloc[0].red_fox_favorite == "true"
+    costly = capture(data, "2026-11-28T22:30:00Z", -243, 200, open_price=-239)
+    assert costly.iloc[0].red_fox_favorite == "false"
+    state = experiment.read_state(data)["experiment"]["state"]
+    assert state["removed"] == experiment.PRICE_CAP_REASON
+    assert state["entry"]["price"] == -217
+
+    regained_once = capture(data, "2026-11-28T22:40:00Z", -220, 180, open_price=-239)
+    assert regained_once.iloc[0].red_fox_favorite == "false"
+    regained_twice = capture(data, "2026-11-28T22:50:00Z", -220, 180, open_price=-239)
+    assert regained_twice.iloc[0].red_fox_favorite == "true"
+    closing = capture(data, "2026-11-29T00:52:00Z", -243, 200, open_price=-239)
+    assert closing.iloc[0].red_fox_favorite == "false"
+    archived = read(data, "red_fox_favorite_freeze_candidates.csv")
+    result = experiment.reconcile(closing, archived, data, pd.Timestamp(KICKOFF))
+    assert not result.get("freeze_method", pd.Series(dtype=str)).eq(experiment.HANDOFF).any()

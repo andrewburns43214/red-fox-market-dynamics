@@ -1117,10 +1117,10 @@ def main(scores_only: bool = False) -> None:
         live = live.drop(columns=["_favorite_priority"])
     live = apply_classification_corrections(live)
     for index, row in live.loc[live["sport"].eq("nba")].iterrows():
-        if nba_experiment.is_philadelphia_correction(row):
+        if reason := nba_experiment.published_correction_reason(row):
             live.at[index, "red_fox_favorite"] = "false"
             live.at[index, "favorite_state"] = "rule_invalidated"
-            live.at[index, "favorite_reason"] = nba_experiment.PHILADELPHIA_CORRECTION_REASON
+            live.at[index, "favorite_reason"] = reason
     if scores_only:
         for sport, indices in live.groupby("sport").groups.items():
             sport_key = str(sport).lower()
