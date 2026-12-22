@@ -389,7 +389,7 @@ def _espn_scoreboard_extra_params(scoreboard_url_base: str) -> str:
     return "&limit=500"
 
 
-def _fetch_espn_scoreboard_json(url: str) -> dict:
+def _fetch_espn_scoreboard_json(url: str, *, historical=False) -> dict:
     """
     Fetch ESPN scoreboard JSON using a request profile that works on the server.
     ESPN currently rejects some browser-like headers from production, so prefer
@@ -402,9 +402,9 @@ def _fetch_espn_scoreboard_json(url: str) -> dict:
         {"User-Agent": "curl/8.0.1", "Accept": "application/json"},
     ]
 
-    for headers in header_attempts:
+    for headers in header_attempts[:1] if historical else header_attempts:
         try:
-            resp = requests.get(url, headers=headers, timeout=20)
+            resp = requests.get(url, headers=headers, timeout=(2, 4) if historical else 20)
             status = resp.status_code
             ctype = resp.headers.get("Content-Type") or ""
             print(f"[espn] GET {url} status={status} content_type={ctype} len={len(resp.content)}")
@@ -586,7 +586,7 @@ def _espn_finals_map_date_range(scoreboard_url_base: str, games: list[str], days
         sep = "&" if "?" in scoreboard_url_base else "?"
         url = f"{scoreboard_url_base}{sep}dates={ymd}{_extra_params(scoreboard_url_base)}"
         try:
-            data = _fetch_espn_scoreboard_json(url)
+            data = _fetch_espn_scoreboard_json(url, historical=True)
         except Exception:
             continue
 
@@ -6535,10 +6535,8 @@ def update_final_scores_history():
     import pandas as pd
     from pathlib import Path
     import datetime
-    import hashlib
-    import os
-    from uuid import uuid4
     from build_live_recent import read_csv_or_empty, verified_favorite_finals
+    from final_score_history import append_final_scores
     from mlb_fixtures import SCORE_SOURCE, cutover_at, match_fixture, read_context, timestamp, NEW_YORK
 
     data_dir = Path("data")
@@ -6670,53 +6668,8 @@ def update_final_scores_history():
     primary_game_ids = pd.DataFrame({"game_id": [row["game_id"] for row in rows]})
     known_scores = pd.concat([old_scores, primary_game_ids], ignore_index=True)
     rows.extend(verified_favorite_finals(read_csv_or_empty(data_dir / "performance_favorites.csv"), known_scores, now))
-    if not rows:
-        return
-
-    df_new = pd.DataFrame(rows)
-
-    evidence_columns = [
-        "game_id", "team1", "team1_score", "team2", "team2_score",
-        "resolved_at_utc", "score_source", "score_provider_event_id", "score_evidence_hash",
-    ]
-
-    def evidence_hash(row):
-        payload = "|".join(str(row.get(column, "")) for column in (
-            "game_id", "team1", "team1_score", "team2", "team2_score",
-            "score_source", "score_provider_event_id",
-        ))
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-    df_new["score_evidence_hash"] = df_new.apply(evidence_hash, axis=1)
-
-    if hist_path.exists():
-        df_old = old_scores
-        for column in evidence_columns:
-            if column not in df_old:
-                df_old[column] = ""
-        missing_source = df_old["score_source"].astype(str).str.strip().eq("")
-        df_old.loc[missing_source, "score_source"] = "legacy_final_scores_history"
-        missing_hash = df_old["score_evidence_hash"].astype(str).str.strip().eq("")
-        df_old.loc[missing_hash, "score_evidence_hash"] = df_old.loc[missing_hash].apply(evidence_hash, axis=1)
-        # Final-score evidence is first-write-wins. Repeated snapshot runs may
-        # rediscover a final, but cannot silently replace its historical proof.
-        df = pd.concat([df_old[evidence_columns], df_new[evidence_columns]], ignore_index=True)
-        df = df.drop_duplicates(subset=["game_id"], keep="first")
-    else:
-        df = df_new[evidence_columns]
-
-    temporary = hist_path.with_name(f".{hist_path.name}.{uuid4().hex}.tmp")
-    try:
-        df.to_csv(temporary, index=False)
-        os.replace(temporary, hist_path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    
-    if len(df) > 0:
-        print(f"[final_history] upserted {len(df)} freeze-aligned games")
-
-
-
+    if count := append_final_scores(hist_path, rows):
+        print(f"[final_history] retained {count} new freeze-aligned games")
 
 
 

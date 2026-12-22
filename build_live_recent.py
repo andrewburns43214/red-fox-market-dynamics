@@ -26,6 +26,7 @@ from red_fox_favorite import (
     mlb_static_favorite,
 )
 from team_aliases import normalize_team_name
+from snapshot_store import atomic_snapshot, snapshot_lock
 from nhl_release_config import OFFICIAL_HANDOFF, official_nhl_favorite
 import nba_public_experiment as nba_experiment
 from manual_favorites import HANDOFF as MANUAL_HANDOFF
@@ -39,6 +40,11 @@ BOARD = DATA / "anomaly_board.csv"
 SNAPSHOTS = DATA / "snapshots.csv"
 FAVORITE_CANDIDATES = DATA / "red_fox_favorite_freeze_candidates.csv"
 MARKET_CANDIDATES = DATA / "live_recent_market_candidates.csv"
+HANDOFF_TRACKING_COLUMNS = {
+    "sport", "game_id", "market_display", "recorded_at", "favorite_state",
+    "favorite_rule_version", "favorite_side", "entry_observed_at",
+    "first_qualified_line", "supporting_evidence",
+}
 FINAL_RETENTION_HOURS = 10
 UNRESOLVED_RETENTION_HOURS = 8
 SCORE_STALE_MINUTES = 3
@@ -328,13 +334,27 @@ def index_display_scores(games, sport, now):
     return scores
 
 
-def match_display_score(scores, sport, matchup, kickoff):
+def match_display_score(scores, sport, matchup, kickoff, *, allow_reversed=False, max_minutes=60):
     key_for = signature_game_key if sport == "nhl" else game_key
+    key = key_for(matchup, sport)
     candidates = [
-        item for when, item in scores.get(key_for(matchup, sport), {}).values()
-        if abs(when - kickoff) <= pd.Timedelta(minutes=60)
+        item for when, item in scores.get(key, {}).values()
+        if abs(when - kickoff) <= pd.Timedelta(minutes=max_minutes)
     ]
-    return candidates[0] if len(candidates) == 1 else None
+    if candidates or sport != "ncaab" or not allow_reversed or "@" not in key:
+        return candidates[0] if len(candidates) == 1 else None
+    # NCAA and the sportsbook can disagree on the order of tournament teams.
+    # Use both exact identities for display and orient the score to the card.
+    # Settlement still requires the ordered provider match.
+    away, home = key.split("@", 1)
+    reversed_games = [
+        item for when, item in scores.get(f"{home}@{away}", {}).values()
+        if abs(when - kickoff) <= pd.Timedelta(minutes=max_minutes)
+    ]
+    if len(reversed_games) != 1:
+        return None
+    item = reversed_games[0]
+    return dict(item, score_away=item["score_home"], score_home=item["score_away"])
 
 
 def verified_favorite_finals(favorites, history, now):
@@ -380,9 +400,9 @@ def verified_favorite_finals(favorites, history, now):
     return verified.to_dict("records")
 
 
-def read_csv_or_empty(path: Path) -> pd.DataFrame:
+def read_csv_or_empty(path: Path, *, usecols=None) -> pd.DataFrame:
     try:
-        return pd.read_csv(path, dtype=str, keep_default_na=False) if path.exists() and path.stat().st_size else pd.DataFrame()
+        return pd.read_csv(path, dtype=str, keep_default_na=False, usecols=usecols) if path.exists() and path.stat().st_size else pd.DataFrame()
     except pd.errors.EmptyDataError:
         return pd.DataFrame()
 
@@ -685,6 +705,8 @@ def favorite_handoff_states(
         candidates.get("red_fox_favorite", pd.Series("false", index=candidates.index))
         .astype(str).str.lower().isin({"1", "true", "yes"})
     ].copy()
+    kickoff = utc_series(favorite.get("kickoff_iso", ""), favorite.index)
+    favorite = favorite.loc[kickoff.notna() & kickoff.le(now)]
     raw_lookup: dict[tuple[str, str, str], pd.Series] = {}
     if market_candidates is not None and not market_candidates.empty:
         raw = market_candidates.copy()
@@ -1032,8 +1054,18 @@ def write_score_coverage(live: pd.DataFrame, now: datetime) -> dict:
 
 
 def main(scores_only: bool = False) -> None:
+    # The board publisher and minute score timer both freeze the prior board.
+    # If the timer already holds this lock it has access to that same board.
+    try:
+        with snapshot_lock(OUT, timeout=4):
+            _build(scores_only)
+    except TimeoutError as error:
+        print(f"[live-recent] refresh deferred: {error}", flush=True)
+
+
+def _build(scores_only: bool) -> None:
     now = datetime.now(timezone.utc)
-    tracking = read_csv_or_empty(DATA / "red_fox_favorite_tracking.csv")
+    tracking = read_csv_or_empty(DATA / "red_fox_favorite_tracking.csv", usecols=HANDOFF_TRACKING_COLUMNS.__contains__)
     existing = suppress_stale_retained_favorites(read_csv_or_empty(OUT), tracking)
     # The one-minute worker also reads the already-published pregame board so
     # a record is frozen at kickoff instead of waiting for the next snapshot run.
@@ -1083,7 +1115,8 @@ def main(scores_only: bool = False) -> None:
         recovered = ufc.unverified_rows(bootstrap_started_records(now), cutoff)
         if recovered.empty:
             empty = pd.DataFrame(columns=EMPTY_COLUMNS)
-            empty.to_csv(OUT, index=False)
+            with atomic_snapshot(OUT) as temporary:
+                empty.to_csv(temporary, index=False)
             write_score_coverage(empty, now)
             return
         live = recovered
@@ -1152,10 +1185,14 @@ def main(scores_only: bool = False) -> None:
                     if display_scores is None:
                         games, display_available = fetch_display_scores(sport_key, [day.isoformat() for day in dates])
                         display_scores = index_display_scores(games, sport_key, now)
-                    score = match_display_score(display_scores, sport_key, matchup, kickoff)
+                    score = match_display_score(display_scores, sport_key, matchup, kickoff, allow_reversed=not is_manual)
                     if score is None and row.get("score_provider") == DISPLAY_SCORE_PROVIDERS[sport_key]:
                         live.at[index, "score_match_state"] = "unmatched" if display_available else "provider_unavailable"
                         continue
+                # A temporary absence or a provider reverting to a non-final
+                # state must not erase a final already verified for this card.
+                if row.get("score_state") == "post" and (not score or score.get("score_state") != "post"):
+                    continue
                 if score:
                     previous_state = _text(live.at[index, "score_state"] if "score_state" in live else "").lower()
                     for column, value in score.items():
@@ -1183,9 +1220,8 @@ def main(scores_only: bool = False) -> None:
                         if not _text(live.at[index, "score_status"] if "score_status" in live else ""):
                             live.at[index, "score_status"] = "Score unavailable"
     live = live.drop(columns=["_kickoff"], errors="ignore").sort_values("kickoff_iso", ascending=False)
-    temp = DATA / ".live_recent.csv.tmp"
-    live.to_csv(temp, index=False)
-    temp.replace(OUT)
+    with atomic_snapshot(OUT) as temporary:
+        live.to_csv(temporary, index=False)
     # Freeze first, then remove.  This preserves the exact final published
     # pregame classification while making board expiry independent of the
     # slower anomaly rebuild completing successfully.

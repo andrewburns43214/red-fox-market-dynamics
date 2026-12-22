@@ -2,7 +2,7 @@
 
 This module is deliberately outside the snapshot, scoring, ranking, and board
 publication path.  It consumes Live & Recent's first-write-wins pregame rows,
-then attaches scores already collected by report maintenance.
+then attaches durable score evidence, including fixture-verified recovery.
 """
 
 from __future__ import annotations
@@ -1322,6 +1322,17 @@ def update_performance_ledger(
     frozen_sources: list[Path] | None = None,
     attach_results: bool = True,
 ) -> dict:
+    """Serialize maintenance, scheduled ingestion, and administrative rebuilds."""
+    directory = Path(data_dir)
+    with snapshot_lock(directory / "performance_ledger.csv"):
+        return _update_performance_ledger(directory, frozen_sources, attach_results)
+
+
+def _update_performance_ledger(
+    data_dir: Path | str = "data",
+    frozen_sources: list[Path] | None = None,
+    attach_results: bool = True,
+) -> dict:
     """Ingest only unseen frozen rows, attach known results, and write admin exports."""
     data_dir = Path(data_dir)
     ledger_path = data_dir / "performance_ledger.csv"
@@ -1549,8 +1560,19 @@ def update_performance_ledger(
     before_classification = ledger.reindex(columns=CLASSIFICATION_COLUMNS).copy()
     ledger = ledger.reindex(columns=LEDGER_COLUMNS)
     if attach_results:
-        score_frames = [_read_csv(data_dir / "final_scores_history.csv")]
-        score_frames.extend(_scores_from_frozen(frame) for frame in source_frames)
+        from build_live_recent import verified_favorite_finals
+        from final_score_history import append_final_scores
+
+        history_path = data_dir / "final_scores_history.csv"
+        frozen_scores = [_scores_from_frozen(frame) for frame in source_frames]
+        known_scores = pd.concat([_read_csv(history_path), *frozen_scores], ignore_index=True, sort=False)
+        try:
+            recovered = verified_favorite_finals(ledger, known_scores, pd.Timestamp.now(tz="UTC"))
+            if count := append_final_scores(history_path, recovered):
+                print(f"[performance] verified and retained {count} pending Favorite finals")
+        except (OSError, ValueError, TimeoutError) as error:
+            print(f"[performance] pending Favorite score recovery deferred: {type(error).__name__}")
+        score_frames = [_read_csv(history_path), *frozen_scores]
         score_frames.append(_refresh_ufc_result_history(ledger, data_dir))
         if not ledger.empty and ledger["freeze_method"].eq(ufc.HANDOFF).any():
             bouts, _ = ufc.load_context(data_dir)
@@ -1573,7 +1595,6 @@ def update_performance_ledger(
     pd.testing.assert_frame_equal(before_classification.reset_index(drop=True), ledger.reindex(columns=CLASSIFICATION_COLUMNS).reset_index(drop=True))
     _atomic_csv(ledger.reindex(columns=LEDGER_COLUMNS), ledger_path)
     _exports(ledger, data_dir)
-    _update_ncaaf_shadow_results(ledger, data_dir)
     graded = ledger[ledger["grade"].isin(["W", "L", "Push"])]
     result = {
         "rows": int(len(ledger)), "new_rows": int(len(new_records)), "graded": int(len(graded)),
@@ -1645,6 +1666,7 @@ def update_performance_ledger(
         "tracking_start_date": FAVORITE_TRACKING_START_DATE,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }, data_dir / "favorite_performance.json")
+    _update_ncaaf_shadow_results(ledger, data_dir)
     return result
 
 

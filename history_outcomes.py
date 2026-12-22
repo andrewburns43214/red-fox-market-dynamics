@@ -1,12 +1,13 @@
 """Resolve market fixtures independently of the live Favorite ledger."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from build_live_recent import fetch_scoreboard, game_key
+from build_live_recent import fetch_scoreboard, game_key, index_display_scores, match_display_score
 from history_store import connect, now_iso, packed, store_outcome, utc
+from live_score_fallback import DISPLAY_SCORE_PROVIDERS, fetch_display_scores
 from mlb_fixtures import NEW_YORK, match_fixture, read_context, timestamp
 from ufc_bout_integrity import cache_dir, match_bout, read_json
 
@@ -128,6 +129,7 @@ def collect(db, root, now, *, day_limit):
         rechecked.update((r["sport"], r["event_id"]) for r in recent[key])
     counts = defaultdict(int)
     for (sport, date), fixtures in by_day.items():
+        alternate = {}
         if sport in local_sources:
             provider = "official_mlb_fixture_cache" if sport == "mlb" else "espn_exact_ufc_bout"
             resolver = resolve_mlb if sport == "mlb" else resolve_ufc
@@ -141,6 +143,17 @@ def collect(db, root, now, *, day_limit):
             if availability != "available":
                 scores = None
             resolver = resolve_team_game
+            if scores is None and sport in DISPLAY_SCORE_PROVIDERS:
+                games, available = fetch_display_scores(sport, [date.isoformat()])
+                if available:
+                    index = index_display_scores(games, sport, now)
+                    alternate = {
+                        row["event_id"]: match_display_score(
+                            index, sport, row["matchup"], timestamp(row["scheduled_at"]), max_minutes=45
+                        )
+                        for row in fixtures if (sport, row["event_id"]) not in rechecked
+                    }
+        provider_ids = Counter(item["score_provider_event_id"] for item in alternate.values() if item)
         with db:
             for fixture in fixtures:
                 event = fixture["event_id"]
@@ -161,12 +174,23 @@ def collect(db, root, now, *, day_limit):
                         continue
                     counts["rechecked"] += 1
                 else:
+                    outcome_provider = provider
+                    item = alternate.get(event)
+                    if item and item["score_state"] == "post" and provider_ids[item["score_provider_event_id"]] == 1:
+                        outcome_provider = "verified_scoreboard:" + item["score_provider"]
+                        status, evidence = "verified", {
+                            "provider_event_id": item["score_provider_event_id"], "provider_start": item["event_time"],
+                            "status_code": "STATUS_FINAL", "score_away": int(item["score_away"]),
+                            "score_home": int(item["score_home"]),
+                        }
+                    elif event in alternate:
+                        status, evidence = "unresolved", {"reason": "no unique completed alternate fixture"}
                     counts[status] += 1
                 evidence["matchup"] = fixture["matchup"]
                 evidence["fixture_scheduled_at"] = fixture["scheduled_at"]
                 evidence["observed_at"] = now_iso()
                 if status in {"verified", "void", "push"}:
-                    store_outcome(db, sport, event, provider, status, evidence, correction=True)
+                    store_outcome(db, sport, event, provider if correcting else outcome_provider, status, evidence, correction=True)
                     db.execute("DELETE FROM unresolved WHERE sport=? AND event_id=?", (sport, event))
                 else:
                     db.execute("INSERT OR REPLACE INTO unresolved VALUES (?,?,?,?,?)",

@@ -1,5 +1,5 @@
 import csv
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import gzip
 import importlib.util
 import json
@@ -8,6 +8,7 @@ from pathlib import Path
 import time
 
 import pytest
+import history_outcomes
 
 from history_store import connect, import_outcomes, ingest_board, ingest_quotes, paired_as_of, store_outcome
 from history_store import quote_row
@@ -15,6 +16,33 @@ from history_blocks import fingerprint, FIELDS, migrate
 from history_comparisons import candidates, rebuild
 from history_outcomes import resolve_mlb
 from mlb_fixtures import team_key
+
+
+def test_outcome_recovery_uses_verified_fallback_without_touching_existing_results(tmp_path, monkeypatch):
+    db = connect(tmp_path / "private")
+    start = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    now = start + timedelta(hours=5)
+    game = "Charleston Southern @ North Florida"
+    with db:
+        db.executemany("INSERT INTO fixtures VALUES (?, ?, ?, ?, ?, ?)", [
+            ("ncaab", "new", game, start.isoformat(), start.isoformat(), start.isoformat()),
+            ("ncaab", "older", "Furman @ Wofford", start.isoformat(), start.isoformat(), start.isoformat()),
+        ])
+    store_outcome(db, "ncaab", "older", "espn_exact_team_fixture", "verified",
+                  {"provider_event_id": "previous", "score_away": 66, "score_home": 77})
+    monkeypatch.setattr(history_outcomes, "fetch_scoreboard", lambda *a, **kw: ({}, "unavailable"))
+    alternate = {"event_time": start.isoformat(), "score_provider": "ncaa", "score_provider_event_id": "6656136",
+                 "score_state": "post", "score_away": "86", "score_home": "91"}
+    monkeypatch.setattr(history_outcomes, "fetch_display_scores",
+                        lambda *a: ([("Charleston Southern", "North Florida", alternate)], True))
+    history_outcomes.collect(db, tmp_path, now, day_limit=3)
+    actual = [tuple(row) for row in db.execute(
+        "SELECT event_id, source, status, provider_event_id FROM outcomes ORDER BY event_id"
+    )]
+    assert actual == [
+        ("new", "verified_scoreboard:ncaa", "verified", "6656136"),
+        ("older", "espn_exact_team_fixture", "verified", "previous"),
+    ]
 
 
 def write_quotes(path, rows):

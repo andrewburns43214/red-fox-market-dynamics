@@ -121,6 +121,14 @@ def test_optional_pitcher_access_failure_does_not_block_fixture_cache(tmp_path, 
 
 def test_collection_streak_resets_after_failure_and_pitcher_feed_retries(tmp_path, monkeypatch):
     now = datetime.now(timezone.utc)
+    readings = iter(now - timedelta(seconds=1) + timedelta(milliseconds=offset) for offset in range(4))
+
+    class CollectorClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(readings).astimezone(tz)
+
+    monkeypatch.setattr(collector, "datetime", CollectorClock)
     today = now.astimezone(collector.NEW_YORK).date().isoformat()
     raw = fixture(123, (now + timedelta(minutes=5)).isoformat(), detail='Scheduled')
     raw['officialDate'] = today

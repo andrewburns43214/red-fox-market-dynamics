@@ -32,6 +32,35 @@ def test_alternate_display_result_does_not_grade_an_official_selection():
     assert _scores_from_frozen(official)["score_provider"].tolist() == ["espn"]
 
 
+def test_ncaa_school_aliases_match_real_fixture_names():
+    start = pd.Timestamp("2026-12-17T00:00:00Z")
+    now = start + pd.Timedelta(hours=3)
+    fixtures = [
+        ("charleston-so", "north-florida", "Charleston Southern @ North Florida"),
+        ("western-caro", "furman", "Western Carolina @ Furman"),
+        ("stephen-f-austin", "utrgv", "Stephen F. Austin @ UT Rio Grande Valley"),
+        ("abilene-christian", "fgcu", "Abilene Christian @ Florida Gulf Coast"),
+        ("charleston-so", "iu-indy", "Charleston Southern @ IU Indianapolis"),
+    ]
+    for event, (away, home, matchup) in enumerate(fixtures, 1):
+        quote = _game("ncaa", event, start.isoformat(), "post", "Final", 75, 80)
+        scores = index_display_scores([(_ncaa_names({"seoname": away}), _ncaa_names({"seoname": home}), quote)],
+                                      "ncaab", now)
+        assert match_display_score(scores, "ncaab", matchup, start) == quote
+
+
+def test_reversed_ncaa_fixture_is_display_only_and_scores_follow_team():
+    start = pd.Timestamp("2026-12-22T17:00:00Z")
+    quote = _game("ncaa", "6654158", start.isoformat(), "in", "2nd", 58, 53)
+    games = [("Tulane", _ncaa_names({"seoname": "western-ky"}), quote)]
+    scores = index_display_scores(games, "ncaab", start + pd.Timedelta(hours=1))
+    matchup = "Western Kentucky @ Tulane"
+    assert match_display_score(scores, "ncaab", matchup, start) is None
+    display = match_display_score(scores, "ncaab", matchup, start, allow_reversed=True)
+    assert (display["score_away"], display["score_home"]) == ("53", "58")
+    assert match_display_score(scores, "ncaab", matchup, start + pd.Timedelta(days=1), allow_reversed=True) is None
+
+
 def test_nfl_fallback_matches_after_midnight_utc_and_skips_unplayed_games(tmp_path, monkeypatch):
     token = tmp_path / "credential"
     token.write_text("test-only", encoding="utf-8")

@@ -7,6 +7,7 @@ DATA="$ROOT/data"
 STATE_DIR="${REDFOX_HEALTH_STATE_DIR:-/var/lib/redfox-health}"
 MAX_BOARD_AGE_MINUTES="${REDFOX_MAX_BOARD_AGE_MINUTES:-20}"
 MAX_LIVE_RECENT_AGE_MINUTES="${REDFOX_MAX_LIVE_RECENT_AGE_MINUTES:-5}"
+MAX_PERFORMANCE_AGE_MINUTES="${REDFOX_MAX_PERFORMANCE_AGE_MINUTES:-15}"
 MAX_PROP_PAYLOAD_AGE_MINUTES="${REDFOX_MAX_PROP_PAYLOAD_AGE_MINUTES:-20}"
 MAX_DISK_PERCENT="${REDFOX_MAX_DISK_PERCENT:-85}"
 MAX_UPSTREAM_ERRORS="${REDFOX_MAX_UPSTREAM_ERRORS:-1}"
@@ -25,10 +26,12 @@ age_minutes() {
 board_age=$(age_minutes "$DATA/freshness.json")
 snapshot_age=$(age_minutes "$DATA/snapshots.csv")
 recent_age=$(age_minutes "$DATA/live_recent.csv")
+performance_age=$(age_minutes "$DATA/favorite_performance.json")
 prop_age=$(age_minutes "$DATA/prop_projections.json")
 (( board_age <= MAX_BOARD_AGE_MINUTES )) || issues+=("board freshness ${board_age}m")
 (( snapshot_age <= MAX_BOARD_AGE_MINUTES )) || issues+=("snapshot freshness ${snapshot_age}m")
 (( recent_age <= MAX_LIVE_RECENT_AGE_MINUTES )) || issues+=("live/recent freshness ${recent_age}m")
+(( performance_age <= MAX_PERFORMANCE_AGE_MINUTES )) || issues+=("Favorite record freshness ${performance_age}m")
 (( prop_age <= MAX_PROP_PAYLOAD_AGE_MINUTES )) || issues+=("prop payload freshness ${prop_age}m")
 
 if ! "$ROOT/.venv/bin/python" "$ROOT/coverage_monitor.py" --data-dir "$DATA" > "$STATE_DIR/coverage.json" 2>&1; then
@@ -36,6 +39,30 @@ if ! "$ROOT/.venv/bin/python" "$ROOT/coverage_monitor.py" --data-dir "$DATA" > "
 fi
 if ! "$ROOT/.venv/bin/python" "$ROOT/live_score_monitor.py" --data-dir "$DATA" > "$STATE_DIR/live-score-coverage.json" 2>&1; then
   issues+=("live score coverage alert (see $STATE_DIR/live-score-coverage.json)")
+fi
+if ! "$ROOT/.venv/bin/python" - "$DATA/performance_favorites.csv" > "$STATE_DIR/favorite-settlement.json" 2>&1 <<'PY'
+import csv
+from datetime import datetime, timedelta, timezone
+import json
+import sys
+
+cutoff = datetime.now(timezone.utc) - timedelta(hours=6)
+overdue = []
+with open(sys.argv[1], newline="", encoding="utf-8") as stream:
+    for row in csv.DictReader(stream):
+        if row["favorite_qualified"] != "yes" or row["grade"]:
+            continue
+        try:
+            kickoff = datetime.fromisoformat(row["scheduled_start"].replace("Z", "+00:00"))
+        except ValueError:
+            kickoff = None
+        if kickoff is None or kickoff.tzinfo is None or kickoff <= cutoff:
+            overdue.append({key: row[key] for key in ("sport", "event_id", "game", "audit_status")})
+print(json.dumps({"overdue": overdue}, sort_keys=True))
+sys.exit(bool(overdue))
+PY
+then
+  issues+=("overdue Favorite settlements (see $STATE_DIR/favorite-settlement.json)")
 fi
 if ! "$ROOT/.venv/bin/python" "$ROOT/prop_health_monitor.py" \
     --path "$DATA/prop_projections.json" \

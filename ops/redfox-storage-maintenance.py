@@ -165,7 +165,10 @@ def main():
     parser.add_argument('--reap-browser-profiles', action='store_true')
     args = parser.parse_args()
     if args.reap_browser_profiles:
-        result = {"stale_browser_profiles": reap_browser_profiles(Path(args.root) / "tmp")}
+        result = {
+            "stale_browser_profiles": reap_browser_profiles(Path(args.root) / "tmp"),
+            "stale_atomic_temps": remove_stale_atomic_temps(Path(args.root) / "data"),
+        }
     else:
         result = maintain(Path(args.root), compact_snapshots=args.compact_snapshots, vacuum_coverage=args.vacuum_coverage)
     print(json.dumps(result, sort_keys=True))
