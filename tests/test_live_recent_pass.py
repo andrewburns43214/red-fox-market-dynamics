@@ -105,9 +105,11 @@ def test_score_coverage_counts_canonical_states_and_failure_stages(tmp_path, mon
         {"sport": "ncaaf", "game_id": "2", "game": "C @ D", "score_state": "unknown", "score_match_state": "unmatched", "score_away": "-", "score_home": "-"},
         {"sport": "ufc", "game_id": "3", "game": "E vs F", "score_state": "unknown", "score_match_state": "unsupported", "score_away": "-", "score_home": "-"},
         {"sport": "mlb", "game_id": "4", "game": "G @ H", "score_state": "post", "score_match_state": "matched", "score_away": "2", "score_home": "1", "score_updated_at_utc": now.isoformat()},
+        {"sport": "ncaaf", "game_id": "5", "game": "I @ J", "score_state": "pre", "score_match_state": "matched", "score_away": "-", "score_home": "-", "score_updated_at_utc": now.isoformat()},
     ])
     payload = live.write_score_coverage(rows, now)
     assert payload["active_live_games"] == 3
+    assert payload["awaiting_kickoff"] == 1
     assert payload["matched"] == 1
     assert payload["receiving_score"] == 1
     assert payload["unmatched"] == 1

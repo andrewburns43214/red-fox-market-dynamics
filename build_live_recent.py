@@ -1009,7 +1009,9 @@ def expire_started_board_rows(now: datetime, grace_minutes: int = 5) -> int:
 def write_score_coverage(live: pd.DataFrame, now: datetime) -> dict:
     games = live.drop_duplicates([column for column in ("sport", "game_id", "game") if column in live]).copy()
     state = games.get("score_state", pd.Series("", index=games.index)).astype(str).str.lower()
-    active = games[~state.eq("post")].copy()
+    matches = games.get("score_match_state", pd.Series("", index=games.index))
+    awaiting = state.eq("pre") & matches.eq("matched")
+    active = games.loc[~(state.eq("post") | awaiting)].copy()
     match = active.get("score_match_state", pd.Series("unmatched", index=active.index)).astype(str).str.lower()
     updated = pd.to_datetime(active.get("score_updated_at_utc", ""), errors="coerce", utc=True)
     stale = match.eq("matched") & (updated.isna() | (updated < pd.Timestamp(now) - pd.Timedelta(minutes=SCORE_STALE_MINUTES)))
@@ -1021,6 +1023,7 @@ def write_score_coverage(live: pd.DataFrame, now: datetime) -> dict:
         "generated_at_utc": now.isoformat(),
         "retention": {"final_hours": FINAL_RETENTION_HOURS, "unresolved_hours": UNRESOLVED_RETENTION_HOURS},
         "active_live_games": int(len(active)),
+        "awaiting_kickoff": int(awaiting.sum()),
         "matched": int(match.eq("matched").sum()),
         "receiving_score": int((match.eq("matched") & has_score & ~stale).sum()),
         "unmatched": int(match.eq("unmatched").sum()),
@@ -1192,6 +1195,8 @@ def _build(scores_only: bool) -> None:
                 # A temporary absence or a provider reverting to a non-final
                 # state must not erase a final already verified for this card.
                 if row.get("score_state") == "post" and (not score or score.get("score_state") != "post"):
+                    continue
+                if row.get("score_state") == "in" and score and score.get("score_state") == "pre":
                     continue
                 if score:
                     previous_state = _text(live.at[index, "score_state"] if "score_state" in live else "").lower()

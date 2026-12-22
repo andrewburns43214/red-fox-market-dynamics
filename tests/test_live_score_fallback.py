@@ -61,6 +61,24 @@ def test_reversed_ncaa_fixture_is_display_only_and_scores_follow_team():
     assert match_display_score(scores, "ncaab", matchup, start + pd.Timedelta(days=1), allow_reversed=True) is None
 
 
+def test_ncaa_scheduled_bowl_has_identity_and_no_invented_score(monkeypatch):
+    start = pd.Timestamp("2026-12-22T18:30:00Z")
+    payload = {"data": {"contests": [{
+        "contestId": 6679722, "gameState": "P", "hasStartTime": True, "startTimeEpoch": int(start.timestamp()),
+        "teams": [{"isHome": False, "seoname": "delaware"}, {"isHome": True, "seoname": "miami-oh"}],
+    }]}}
+    monkeypatch.setattr(live_score_fallback, "_json", lambda *args, **kw: payload)
+    games, available = live_score_fallback.fetch_display_scores("ncaaf", ["2026-12-22"])
+    assert available
+    index = index_display_scores(games, "ncaaf", start + pd.Timedelta(minutes=1))
+    score = match_display_score(index, "ncaaf", "Delaware @ Miami OH", start)
+    assert (score["score_state"], score["score_status"], score["score_away"], score["score_home"]) == (
+        "pre", "Awaiting kickoff", "-", "-",
+    )
+    frozen = pd.DataFrame([dict(score, sport="ncaaf", game="Delaware @ Miami OH", game_id="352")])
+    assert _scores_from_frozen(frozen).empty
+
+
 def test_nfl_fallback_matches_after_midnight_utc_and_skips_unplayed_games(tmp_path, monkeypatch):
     token = tmp_path / "credential"
     token.write_text("test-only", encoding="utf-8")

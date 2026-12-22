@@ -136,7 +136,7 @@ def _ncaa(sport, day):
     for game in games:
         phase = game.get("gameState")
         epoch = game.get("startTimeEpoch")
-        if phase not in {"F", "I"} or type(epoch) is not int or not game.get("hasStartTime"):
+        if phase not in {"P", "F", "I"} or type(epoch) is not int or not game.get("hasStartTime"):
             continue
         teams = game.get("teams") or []
         away = [team for team in teams if team.get("isHome") is False]
@@ -144,10 +144,18 @@ def _ncaa(sport, day):
         if len(away) != 1 or len(home) != 1:
             continue
         away, home = away[0], home[0]
+        start = datetime.fromtimestamp(epoch, timezone.utc).isoformat()
+        if phase == "P" and game.get("contestId"):
+            yield _ncaa_names(away), _ncaa_names(home), {
+                "score_provider": "ncaa", "score_provider_event_id": str(game["contestId"]),
+                "event_time": start, "score_state": "pre", "score_status": "Awaiting kickoff",
+                "score_away": "-", "score_home": "-",
+            }
+            continue
         status = " ".join(
             str(value) for value in (game.get("contestClock"), game.get("currentPeriod")) if value
         ) or "In progress"
-        quote = _game("ncaa", game.get("contestId"), datetime.fromtimestamp(epoch, timezone.utc).isoformat(),
+        quote = _game("ncaa", game.get("contestId"), start,
                       "post" if phase == "F" else "in", "Final" if phase == "F" else status,
                       away.get("score"), home.get("score"))
         if quote:
@@ -163,7 +171,7 @@ def _ncaa_names(team):
 
 
 def fetch_display_scores(sport, dates):
-    """Return only quotable in-progress or final games, with per-date recovery."""
+    """Return score observations and explicit NCAA pregame status with per-date recovery."""
     if sport not in DISPLAY_SCORE_PROVIDERS or not dates:
         return [], False
     games, available = [], False
